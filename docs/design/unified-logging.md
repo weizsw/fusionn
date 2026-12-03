@@ -31,7 +31,7 @@
 1. 时间为 `YYYY-MM-DDTHH:mm:ss.SSS`，不带时区后缀。时区由 `TZ` 环境变量决定，Docker 部署在 compose 的 `environment` 里设置；没有设置时用 `Asia/Shanghai`。`TZ` 指向不存在的时区时也用 `Asia/Shanghai`，并记一条 WARN `config_invalid`，带 `tz` 字段。系统没有时区数据库时，`Asia/Shanghai` 按固定 UTC+8 处理（该时区 1991 年起没有夏令时）。日志代码只读取 `TZ`，不修改它。
 2. 级别统一为 `DEBUG`、`INFO`、`WARN`、`ERROR`。Python 的 WARNING 映射为 WARN。致命启动错误记录 ERROR，再由程序退出；不能因此改变退出码。
 3. 每条应用事件恰好一个物理行。换行、回车、制表符和控制字符必须转义，不能靠多行缩进表达事件结构。
-4. 不含 emoji、树形缩进、ANSI 清屏、进度条或纯装饰分隔行。首版不输出颜色，保证终端与收集结果一致。启动时的项目 ASCII banner 例外：每次启动打印一次，并显示版本与实际生效的日志等级；其余业务事件仍遵守单行规则。
+4. 不含 emoji、树形缩进、ANSI 清屏、进度条或纯装饰分隔行。默认不输出颜色，保证终端与收集结果一致；可通过 `LOG_COLOR` 环境变量按需启用 ANSI SGR 配色（见第 4 节）。启动时的项目 ASCII banner 例外：每次启动打印一次，并显示版本与实际生效的日志等级；其余业务事件仍遵守单行规则。
 5. 消息使用简短英文。文件名、媒体标题、上游错误等值不翻译。事件和字段用 `snake_case`，耗时统一为数值 `duration_ms`，不混用格式化的秒字符串。
 6. 文本值统一用双引号及反斜杠转义；数字和布尔值不用引号。只有匹配 `[A-Za-z0-9][A-Za-z0-9_.-]*` 的标识字符串可以裸写；路径、中文、空串和其他字符串均加双引号。`msg`、`error`、`stack`、`preview` 始终带双引号。转义采用 Go 标准库 `strconv.Quote` 语义，Python 以相同黄金向量复核；保留可打印中文，不使用 `QuoteToASCII`。Go 与 Python 对同一黄金输入必须逐字节一致。shell 必须通过共同黄金向量，至少处理 ASCII/C1 控制符、U+2028/U+2029 和矩阵内已知非打印字符；无法按类别识别的其他罕见 Unicode 字符可保留为明确记录的受限范围，不引入新运行时或 Unicode 数据库。不允许一端尾部 JSON、一端 key=value。
 7. 必填字段：`component`、`event`、`msg`。输出不包含 `service` 字段：应用/容器/服务身份已由收集入口（容器名、宿主服务单元、进程）提供，行内不再重复；`service` 仍是保留键，调用方不能作为自由字段注入或伪造。独立服务（`word-align`、`host-asr`、`duosubs`）的身份同样由收集入口区分。`component` 指实际模块，不能用调用文件名替代稳定模块名。
@@ -93,6 +93,17 @@ Go 服务的配置文件可以写 `log_level`，取值与 `LOG_LEVEL` 相同。�
 - 未预期异常、panic 保留必要的调用位置和异常栈。栈以转义字段表示，脱敏且有上限，不能破坏单行格式。常规业务失败不自动附整份栈。
 - HTTP 每个请求一条结束摘要，记录 method、归一化 route、status、request_id、duration_ms。成功 health 检查降 DEBUG。5xx 明确可见；4xx 按原因使用 INFO/WARN，而非一律 ERROR。处理器已有 ERROR 时请求摘要只记状态/耗时，不重复错误正文。
 - Gin recovery、uvicorn error/access、Python warnings/第三方 logger 不得旁路标准格式。禁止重复 handler 或 propagate 导致一条记录输出两次。
+
+### 终端配色（`LOG_COLOR`）
+
+通过环境变量 `LOG_COLOR`（忽略前后空白与大小写）控制 ANSI SGR 配色，默认关闭以保证采集兼容性与既有纯文本不变：
+
+- 未设置或空串、`never`/`false`/`0`/`off`/`no`：关闭颜色，输出纯文本。
+- `always`/`true`/`1`/`on`/`yes`：无条件开启颜色（即使输出不是 TTY，如 Docker/OrbStack 容器日志）。
+- `auto`：仅在 `NO_COLOR` 未设置或为空且输出流为终端（TTY）时开启。
+- 其他非法值：保持关闭，并在初始化时记录一条 `WARN` `config_invalid`（带 `log_color` 字段，消息 `"Invalid LOG_COLOR, disabling colors"`）。
+
+配色仅包裹各字段 token（时间戳灰 `\x1b[90m`、级别按 `DEBUG` 青 / `INFO` 绿 / `WARN` 黄 / `ERROR` 粗红、`component` 值青、`event` 值紫红、字段 `key=` 灰、`error` 值红、`msg` 值加粗），token 间空格不着色；剥离 `\x1b\[[0-9;]*m` 后必须与纯文本渲染结果逐字节一致，不改变单行、引号、脱敏、截断与字段顺序。
 
 ## 5. 身份与关联
 
