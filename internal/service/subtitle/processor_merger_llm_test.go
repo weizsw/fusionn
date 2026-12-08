@@ -855,3 +855,135 @@ func TestLLMMergerArtifactsNeverContainAPIKey(t *testing.T) {
 		}
 	}
 }
+
+func TestLLMMergerLazilyCreatesMergeDirAfterAlignment(t *testing.T) {
+	videoPath, enPath, zhPath := mergerFixture(t)
+	videoDir := filepath.Dir(videoPath)
+
+	baseHandler := pairingHandler(t)
+	var mu sync.Mutex
+	var calls int
+	var seenMergeDirs []string
+	llm := llmMergerTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		entries, err := os.ReadDir(videoDir)
+		mu.Lock()
+		calls++
+		if err != nil {
+			mu.Unlock()
+			t.Errorf("read video dir during alignment: %v", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".fusionn-merge-") {
+				seenMergeDirs = append(seenMergeDirs, entry.Name())
+			}
+		}
+		mu.Unlock()
+		baseHandler(w, r)
+	})
+
+	processor := newLLMTestProcessor(t, llm)
+	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+		return nil, errors.New("no probe")
+	}
+
+	pctx := &ProcessingContext{
+		VideoPath:      videoPath,
+		EnglishSubPath: enPath,
+		ChineseSubPath: zhPath,
+		Metadata:       map[string]interface{}{},
+	}
+	if err := processor.Process(context.Background(), pctx); err != nil {
+		t.Fatalf("Process() error = %v", err)
+	}
+
+	mu.Lock()
+	gotCalls := calls
+	gotDirs := append([]string(nil), seenMergeDirs...)
+	mu.Unlock()
+
+	if gotCalls == 0 {
+		t.Fatal("mock LLM alignment handler was not called")
+	}
+	if len(gotDirs) > 0 {
+		t.Fatalf("merge dir(s) created prematurely during LLM alignment: %v", gotDirs)
+	}
+	if pctx.TempMergeDir == "" {
+		t.Fatal("TempMergeDir was not set")
+	}
+	if info, err := os.Stat(pctx.TempMergeDir); err != nil || !info.IsDir() {
+		t.Fatalf("TempMergeDir %q not created on completion: err=%v", pctx.TempMergeDir, err)
+	}
+	wantMerged := filepath.Join(pctx.TempMergeDir, llmMergedFileName)
+	if pctx.MergedSubPath != wantMerged {
+		t.Fatalf("MergedSubPath = %q, want %q", pctx.MergedSubPath, wantMerged)
+	}
+	if _, err := os.Stat(pctx.MergedSubPath); err != nil {
+		t.Fatalf("merged bilingual.ass missing: %v", err)
+	}
+}
+
+func TestLLMMergerRecreatesDeletedMergeDirBeforeWritingOutput(t *testing.T) {
+	videoPath, enPath, _ := mergerFixture(t)
+	zhPath := writeSubtitleFixture(t, filepath.Dir(videoPath), "Episode.chs.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:03,000", "你好"},
+		[2]string{"00:00:04,000 --> 00:00:06,000", "三天後"},
+	))
+
+	processor := newLLMTestProcessor(t, llmMergerTestConfig(t, pairingHandler(t)))
+	processor.openccConfig = config.OpenCCConfig{Enabled: true, Config: "t2s.json"}
+
+	var convertSawDir bool
+	processor.convertOpenCC = func(_ context.Context, inputPath, outputPath, _ string) error {
+		if info, err := os.Stat(filepath.Dir(outputPath)); err == nil && info.IsDir() {
+			convertSawDir = true
+		}
+		data, err := os.ReadFile(inputPath)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(outputPath, []byte(strings.ReplaceAll(string(data), "後", "后")), 0644)
+	}
+
+	pctx := &ProcessingContext{
+		VideoPath:       videoPath,
+		EnglishSubPath:  enPath,
+		ChineseSubPath:  zhPath,
+		NeedsConversion: true,
+		Metadata:        map[string]interface{}{},
+	}
+
+	var deletedBeforeWrite bool
+	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+		if _, err := os.Stat(pctx.TempMergeDir); err != nil {
+			return nil, err
+		}
+		if err := os.RemoveAll(pctx.TempMergeDir); err != nil {
+			return nil, err
+		}
+		deletedBeforeWrite = true
+		return nil, errors.New("no probe")
+	}
+
+	if err := processor.Process(context.Background(), pctx); err != nil {
+		t.Fatalf("Process() error = %v", err)
+	}
+	if !convertSawDir {
+		t.Fatal("convertOpenCC expected outputDir to exist before conversion")
+	}
+	if !deletedBeforeWrite {
+		t.Fatal("probe callback did not remove TempMergeDir before write")
+	}
+	wantMerged := filepath.Join(pctx.TempMergeDir, llmMergedFileName)
+	if pctx.MergedSubPath != wantMerged {
+		t.Fatalf("MergedSubPath = %q, want %q", pctx.MergedSubPath, wantMerged)
+	}
+	content, err := os.ReadFile(pctx.MergedSubPath)
+	if err != nil {
+		t.Fatalf("read merged bilingual.ass: %v", err)
+	}
+	if !strings.Contains(string(content), "三天后") {
+		t.Fatalf("merged output missing converted Chinese text:\n%s", content)
+	}
+}

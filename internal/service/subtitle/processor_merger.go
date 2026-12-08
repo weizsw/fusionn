@@ -152,10 +152,7 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 	// Cache maintenance runs before alignment and never fails the merge.
 	maybePruneLLMCache(ctx, p.llmConfig)
 
-	outputDir, err := createMergeDir(pctx.VideoPath)
-	if err != nil {
-		return err
-	}
+	outputDir := mergeDirPath(pctx.VideoPath)
 	pctx.TempMergeDir = outputDir
 
 	// Load the source bundle before alignment. A Traditional Chinese track is
@@ -258,6 +255,9 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 		return err
 	}
 
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return fmt.Errorf("failed to create output directory: %w", err)
+	}
 	mergedPath := filepath.Join(outputDir, llmMergedFileName)
 	if err := os.WriteFile(mergedPath, rendered, 0644); err != nil {
 		return fmt.Errorf("write merged subtitles: %w", err)
@@ -275,10 +275,14 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 	return nil
 }
 
-// createMergeDir creates the isolated temp directory used by both engines.
+// mergeDirPath returns the isolated temp directory path under the video's folder.
+func mergeDirPath(videoPath string) string {
+	return filepath.Join(filepath.Dir(videoPath), fmt.Sprintf(".fusionn-merge-%s", uuid.New().String()))
+}
+
+// createMergeDir creates the isolated temp directory used by DuoSubs.
 func createMergeDir(videoPath string) (string, error) {
-	videoDir := filepath.Dir(videoPath)
-	outputDir := filepath.Join(videoDir, fmt.Sprintf(".fusionn-merge-%s", uuid.New().String()))
+	outputDir := mergeDirPath(videoPath)
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create output directory: %w", err)
 	}
@@ -305,6 +309,9 @@ func (p *MergerProcessor) convertChineseFile(ctx context.Context, enPath, zhPath
 		configName = "t2s.json"
 	}
 	outputPath := filepath.Join(outputDir, "zh.converted"+filepath.Ext(zhPath))
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return "", fmt.Errorf("failed to create output directory: %w", err)
+	}
 	if err := p.convertOpenCC(ctx, zhPath, outputPath, configName); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
