@@ -1,4 +1,4 @@
-.PHONY: build run test clean lint docker tidy
+.PHONY: build run test clean lint check hooks docker tidy
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS := -ldflags "-s -w -X github.com/fusionn/internal/version.Version=$(VERSION)"
@@ -30,6 +30,14 @@ clean:
 # Run linter
 lint:
 	golangci-lint run ./...
+
+# Run all CI checks locally (lint, build, Go race tests, word-align Python tests)
+check:
+	./scripts/ci-check.sh
+
+# Enable tracked git pre-commit hook for this clone (and its worktrees)
+hooks:
+	git config core.hooksPath .githooks
 
 # Tidy dependencies
 tidy:

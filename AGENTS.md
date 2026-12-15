@@ -82,3 +82,10 @@ Default five-role triage vocabulary is used. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 Single-context domain documentation layout. See `docs/agents/domain.md`.
+
+## Enforced Rules
+
+| Rule | Enforcement |
+|---|---|
+| Every commit must pass `golangci-lint`, `go build`, `go test -race ./...`, and `word-align` Python tests | `.githooks/pre-commit` → `scripts/ci-check.sh` (activated via `make hooks`, mirrored in `.github/workflows/ci.yml`) |
+| Never hardcode machine-local paths (`/Users/`, `/home/`, `/Desktop/`) in Go/Python code or tests; use `t.TempDir()` or an opt-in env var | `scripts/ci-check.sh` host-path check (pre-commit + CI) |
