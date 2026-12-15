@@ -1053,13 +1053,7 @@ func TestEngine_CompatibleRefinement_Behavior6_TruncationAndRejectionProtectionP
 func TestRecordedE01_CompatibleRefinement(t *testing.T) {
 	dir := os.Getenv(positionRecordDirEnv)
 	if dir == "" {
-		cand := "/Users/maverick/Desktop/fusionn-subtitle-split-test/terminal-list-s02e01-dialogue-lyrics-v5"
-		if _, err := os.Stat(cand); err == nil {
-			dir = cand
-		}
-	}
-	if dir == "" {
-		t.Skip("skipping E01 recorded replay: fixture directory not found")
+		t.Skipf("skipping E01 recorded replay: set %s to run", positionRecordDirEnv)
 	}
 
 	cfg := replayConfig{
