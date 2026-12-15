@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/fusionn/internal/executor"
 	"github.com/fusionn/pkg/logger"
 )
 
@@ -54,7 +55,8 @@ type ProcessingContext struct {
 	RadarrID        int
 
 	// Analysis results
-	Analysis *AnalysisResult
+	Analysis    *AnalysisResult
+	ProbeOutput *executor.FFProbeOutput
 
 	// Processing results
 	EnglishSubPath string // Path to extracted/processed English subtitle

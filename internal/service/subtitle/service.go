@@ -9,8 +9,10 @@ import (
 
 	"github.com/fusionn/internal/client/bazarr"
 	"github.com/fusionn/internal/config"
+	"github.com/fusionn/internal/executor"
 	"github.com/fusionn/internal/notification"
 	"github.com/fusionn/internal/queue"
+	"github.com/fusionn/internal/subtitlellm"
 	"github.com/fusionn/pkg/logger"
 )
 
@@ -285,7 +287,7 @@ func (s *Service) GetMergePipeline() *Pipeline {
 // newMergeJob maps a finished analyze stage onto the merge job that carries it
 // across the queue. It is the only place that performs this mapping.
 func newMergeJob(pctx *ProcessingContext, requestID string) *queue.MergeJob {
-	return &queue.MergeJob{
+	job := &queue.MergeJob{
 		JobID:            pctx.JobID,
 		RequestID:        requestID,
 		VideoPath:        pctx.VideoPath,
@@ -296,12 +298,29 @@ func newMergeJob(pctx *ProcessingContext, requestID string) *queue.MergeJob {
 		ChineseSubSource: pctx.ChineseSubSource,
 		NeedsConversion:  pctx.NeedsConversion,
 	}
+	probe := pctx.ProbeOutput
+	if probe == nil && pctx.Analysis != nil {
+		probe = pctx.Analysis.ProbeOutput
+	}
+	if probe != nil {
+		job.HasProbe = true
+		if width, height, ok := videoDimensions(probe); ok {
+			job.VideoWidth = width
+			job.VideoHeight = height
+		}
+		if audio := subtitlellm.SelectWordAlignAudioStream(probe); audio != nil {
+			job.HasAudioStream = true
+			job.AudioStreamIndex = audio.Index
+			job.AudioChannelLayout = audio.ChannelLayout
+		}
+	}
+	return job
 }
 
 // newMergeProcessingContext maps a queued merge job onto a fresh merge-stage
 // context. It is the only place that performs this mapping.
 func newMergeProcessingContext(job *queue.MergeJob) *ProcessingContext {
-	return &ProcessingContext{
+	pctx := &ProcessingContext{
 		JobID:            job.JobID,
 		VideoPath:        job.VideoPath,
 		EnglishSubPath:   job.EnglishPath,
@@ -312,4 +331,23 @@ func newMergeProcessingContext(job *queue.MergeJob) *ProcessingContext {
 		NeedsConversion:  job.NeedsConversion,
 		Metadata:         make(map[string]interface{}),
 	}
+	if job.HasProbe {
+		streams := make([]executor.StreamInfo, 0, 2)
+		if job.VideoWidth > 0 && job.VideoHeight > 0 {
+			streams = append(streams, executor.StreamInfo{
+				CodecType: "video",
+				Width:     job.VideoWidth,
+				Height:    job.VideoHeight,
+			})
+		}
+		if job.HasAudioStream {
+			streams = append(streams, executor.StreamInfo{
+				Index:         job.AudioStreamIndex,
+				CodecType:     "audio",
+				ChannelLayout: job.AudioChannelLayout,
+			})
+		}
+		pctx.ProbeOutput = &executor.FFProbeOutput{Streams: streams}
+	}
+	return pctx
 }

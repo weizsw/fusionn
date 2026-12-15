@@ -56,27 +56,49 @@ func FFProbe(ctx context.Context, videoPath string) (*FFProbeOutput, error) {
 	return &output, nil
 }
 
+// SubtitleExtraction describes one subtitle stream to extract from a video file.
+type SubtitleExtraction struct {
+	StreamIndex int
+	OutputPath  string
+	Codec       string
+}
+
 // ExtractSubtitle extracts a subtitle track to an SRT file.
 func ExtractSubtitle(ctx context.Context, videoPath string, streamIndex int, outputPath string) error {
-	return extractSubtitle(ctx, videoPath, streamIndex, outputPath, "srt")
+	return ExtractSubtitles(ctx, videoPath, []SubtitleExtraction{
+		{StreamIndex: streamIndex, OutputPath: outputPath, Codec: "srt"},
+	})
 }
 
 // ExtractSubtitleNative copies a text subtitle stream without transcoding, so
 // native ASS/SSA alignment tags, explicit positions and style tables survive.
 func ExtractSubtitleNative(ctx context.Context, videoPath string, streamIndex int, outputPath string) error {
-	return extractSubtitle(ctx, videoPath, streamIndex, outputPath, "copy")
+	return ExtractSubtitles(ctx, videoPath, []SubtitleExtraction{
+		{StreamIndex: streamIndex, OutputPath: outputPath, Codec: "copy"},
+	})
 }
 
-func extractSubtitle(ctx context.Context, videoPath string, streamIndex int, outputPath, codec string) error {
-	cmd := exec.CommandContext(ctx,
-		"ffmpeg",
-		"-v", "quiet",
-		"-i", videoPath,
-		"-map", fmt.Sprintf("0:%d", streamIndex),
-		"-c:s", codec,
-		"-y", // Overwrite output file
-		outputPath,
-	)
+func buildExtractSubtitlesArgs(videoPath string, tracks []SubtitleExtraction) []string {
+	args := make([]string, 0, 4+len(tracks)*6)
+	args = append(args, "-v", "quiet", "-i", videoPath)
+	for _, track := range tracks {
+		args = append(args,
+			"-map", fmt.Sprintf("0:%d", track.StreamIndex),
+			"-c:s", track.Codec,
+			"-y", // Overwrite output file
+			track.OutputPath,
+		)
+	}
+	return args
+}
+
+// ExtractSubtitles extracts one or more subtitle tracks in a single ffmpeg pass.
+func ExtractSubtitles(ctx context.Context, videoPath string, tracks []SubtitleExtraction) error {
+	if len(tracks) == 0 {
+		return nil
+	}
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", buildExtractSubtitlesArgs(videoPath, tracks)...)
 
 	tail := &boundedTail{}
 	cmd.Stderr = tail

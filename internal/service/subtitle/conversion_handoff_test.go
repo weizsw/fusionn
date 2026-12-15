@@ -113,6 +113,14 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 		ChineseSubPath:   "/tmp/chs.srt",
 		ChineseSubSource: ChineseSourceExtracted,
 		NeedsConversion:  true,
+		Analysis: &AnalysisResult{
+			ProbeOutput: &executor.FFProbeOutput{
+				Streams: []executor.StreamInfo{
+					{Index: 0, CodecType: "video", Width: 1920, Height: 1080},
+					{Index: 1, CodecType: "audio", ChannelLayout: "5.1(side)", Tags: map[string]string{"language": "eng"}},
+				},
+			},
+		},
 	}
 	job := newMergeJob(pctx, "req-1")
 
@@ -138,6 +146,16 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 		back.MediaTitle != pctx.MediaTitle || back.MediaType != pctx.MediaType ||
 		back.ChineseSubSource != pctx.ChineseSubSource || back.NeedsConversion != pctx.NeedsConversion {
 		t.Errorf("merge-stage context does not round-trip the analyze context:\n got %+v\nwant %+v", back, pctx)
+	}
+	if back.ProbeOutput == nil {
+		t.Fatal("merge-stage context lost ProbeOutput")
+	}
+	if w, h, ok := videoDimensions(back.ProbeOutput); !ok || w != 1920 || h != 1080 {
+		t.Errorf("round-tripped video dimensions = (%d, %d, %v), want (1920, 1080, true)", w, h, ok)
+	}
+	if len(back.ProbeOutput.Streams) != 2 || back.ProbeOutput.Streams[1].CodecType != "audio" ||
+		back.ProbeOutput.Streams[1].Index != 1 || back.ProbeOutput.Streams[1].ChannelLayout != "5.1(side)" {
+		t.Errorf("round-tripped audio stream = %+v", back.ProbeOutput.Streams)
 	}
 	if back.Metadata == nil {
 		t.Error("merge-stage context has no metadata map")

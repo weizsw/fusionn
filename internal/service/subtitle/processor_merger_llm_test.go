@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -985,5 +986,395 @@ func TestLLMMergerRecreatesDeletedMergeDirBeforeWritingOutput(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "三天后") {
 		t.Fatalf("merged output missing converted Chinese text:\n%s", content)
+	}
+}
+
+func TestLLMMergerOverlapsBaseWordAlignmentWithLLMAlignment(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Episode.mkv")
+	if err := os.WriteFile(videoPath, []byte("synthetic video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Multi-line cue exceeding EnChars=30 qualifies as a base word-alignment cue.
+	longEN := "The first part of a long English sentence\nand then the second part."
+	enPath := writeSubtitleFixture(t, dir, "Episode.eng.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", longEN},
+	))
+	zhPath := writeSubtitleFixture(t, dir, "Episode.chs.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "第一部分然后是第二部分。"},
+	))
+
+	llmStarted := make(chan struct{})
+	wordStarted := make(chan struct{})
+	var llmOnce, wordOnce sync.Once
+	baseHandler := pairingHandler(t)
+
+	llm := llmMergerTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		llmOnce.Do(func() { close(llmStarted) })
+		select {
+		case <-wordStarted:
+		case <-time.After(3 * time.Second):
+			t.Error("base word alignment did not start concurrently with LLM alignment")
+		}
+		baseHandler(w, r)
+	})
+	llm.EnChars = 30
+	llm.WordAlignURL = "http://word-align.invalid"
+
+	expectedProbe := &executor.FFProbeOutput{
+		Streams: []executor.StreamInfo{
+			{Index: 0, CodecType: "video", Width: 1920, Height: 800},
+			{Index: 1, CodecType: "audio", ChannelLayout: "5.1(side)", Tags: map[string]string{"language": "eng"}},
+		},
+	}
+
+	var probeCalls atomic.Int32
+	var alignCalls atomic.Int32
+	processor := newLLMTestProcessor(t, llm)
+	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+		probeCalls.Add(1)
+		return expectedProbe, nil
+	}
+	processor.alignWords = func(_ context.Context, _ string, cues []subtitlellm.Cue, _ config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
+		alignCalls.Add(1)
+		if probe != expectedProbe {
+			t.Errorf("alignWords did not receive shared probe")
+		}
+		if len(cues) != 1 || cues[0].ID != 1 {
+			t.Errorf("base cues = %+v, want [1]", cues)
+		}
+		wordOnce.Do(func() { close(wordStarted) })
+		select {
+		case <-llmStarted:
+		case <-time.After(3 * time.Second):
+			t.Error("LLM alignment did not start concurrently with base word alignment")
+		}
+		return subtitlellm.WordTimings{
+			1: {
+				{Text: "The", StartMS: 1000, EndMS: 1300},
+				{Text: "first", StartMS: 1300, EndMS: 1700},
+				{Text: "part", StartMS: 1700, EndMS: 2100},
+				{Text: "of", StartMS: 2100, EndMS: 2300},
+				{Text: "a", StartMS: 2300, EndMS: 2500},
+				{Text: "long", StartMS: 2500, EndMS: 2900},
+				{Text: "English", StartMS: 2900, EndMS: 3400},
+				{Text: "sentence", StartMS: 3400, EndMS: 3900},
+				{Text: "and", StartMS: 3900, EndMS: 4200},
+				{Text: "then", StartMS: 4200, EndMS: 4500},
+				{Text: "the", StartMS: 4500, EndMS: 4800},
+				{Text: "second", StartMS: 4800, EndMS: 5400},
+				{Text: "part.", StartMS: 5400, EndMS: 6000},
+			},
+		}, nil
+	}
+
+	pctx := &ProcessingContext{
+		VideoPath:      videoPath,
+		EnglishSubPath: enPath,
+		ChineseSubPath: zhPath,
+		Metadata:       map[string]interface{}{},
+	}
+	if err := processor.Process(context.Background(), pctx); err != nil {
+		t.Fatalf("Process() error = %v", err)
+	}
+	if probeCalls.Load() != 1 {
+		t.Fatalf("probe calls = %d, want 1", probeCalls.Load())
+	}
+	if alignCalls.Load() != 1 {
+		t.Fatalf("alignWords calls = %d, want 1", alignCalls.Load())
+	}
+	content, err := os.ReadFile(pctx.MergedSubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "Style: Default,PingFang SC,70,") {
+		t.Fatalf("wide-frame style from single probe not applied:\n%s", content)
+	}
+}
+
+func TestLLMMergerAlignsDeltaScreenPlanCuesAfterAlignment(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Episode.mkv")
+	if err := os.WriteFile(videoPath, []byte("synthetic video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Cue 1 is a long 2-line cue (> EnChars=30), so it is aligned concurrently as a base cue.
+	// Cues 2 & 3 are short single-line cues (not base cues), grouped 2:2 so Align requests a
+	// screen plan that cuts strictly inside cue 2, turning cue 2 into a post-Align delta cue.
+	enPath := writeSubtitleFixture(t, dir, "Episode.eng.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "The first part of a long English sentence\nand then the second part."},
+		[2]string{"00:00:07,000 --> 00:00:10,000", "Open the door now please"},
+		[2]string{"00:00:10,000 --> 00:00:12,000", "Then close it."},
+	))
+	zhPath := writeSubtitleFixture(t, dir, "Episode.chs.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "长句子的第一部分和第二部分。"},
+		[2]string{"00:00:07,000 --> 00:00:09,000", "现在请开门"},
+		[2]string{"00:00:09,000 --> 00:00:12,000", "然后关上。"},
+	))
+
+	llm := llmMergerTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode payload: %v", err)
+			return
+		}
+		userMsg := payload.Messages[len(payload.Messages)-1].Content
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(userMsg), &raw); err != nil {
+			t.Errorf("decode user message: %v", err)
+			return
+		}
+		var content []byte
+		if _, isPlan := raw["groups"]; isPlan {
+			var req struct {
+				Groups []struct {
+					Group string `json:"group"`
+				} `json:"groups"`
+			}
+			if err := json.Unmarshal([]byte(userMsg), &req); err != nil {
+				t.Errorf("decode plan request: %v", err)
+				return
+			}
+			plans := make([]map[string]any, 0, len(req.Groups))
+			for _, g := range req.Groups {
+				plans = append(plans, map[string]any{
+					"group": g.Group,
+					"screens": []map[string]string{
+						{"en": "Open the door", "zh": "现在请开门"},
+						{"en": "now please", "zh": "然后关上。"},
+						{"en": "Then close it.", "zh": ""},
+					},
+				})
+			}
+			content, _ = json.Marshal(map[string]any{"plans": plans})
+		} else {
+			content, _ = json.Marshal(map[string]any{
+				"alignments": []map[string]any{
+					{"en_ids": []int{1}, "zh_ids": []int{1}, "layer": "bottom"},
+					{"en_ids": []int{2, 3}, "zh_ids": []int{2, 3}, "layer": "bottom"},
+				},
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test-model",
+			"choices": []any{map[string]any{
+				"finish_reason": "stop",
+				"message":       map[string]any{"content": string(content)},
+			}},
+		})
+	})
+	llm.EnChars = 30
+	llm.WordAlignURL = "http://word-align.invalid"
+
+	var mu sync.Mutex
+	var calls [][]int
+	var probeCalls atomic.Int32
+	expectedProbe := &executor.FFProbeOutput{
+		Streams: []executor.StreamInfo{
+			{Index: 0, CodecType: "video", Width: 1920, Height: 1080},
+			{Index: 1, CodecType: "audio", ChannelLayout: "stereo", Tags: map[string]string{"language": "eng"}},
+		},
+	}
+
+	processor := newLLMTestProcessor(t, llm)
+	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+		probeCalls.Add(1)
+		return expectedProbe, nil
+	}
+	processor.alignWords = func(_ context.Context, _ string, cues []subtitlellm.Cue, _ config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
+		if probe != expectedProbe {
+			t.Errorf("alignWords probe mismatch")
+		}
+		ids := make([]int, len(cues))
+		out := subtitlellm.WordTimings{}
+		for i, c := range cues {
+			ids[i] = c.ID
+			if c.ID == 1 {
+				out[1] = []subtitlellm.WordTiming{{Text: "The", StartMS: 1000, EndMS: 1500}}
+			} else if c.ID == 2 {
+				out[2] = []subtitlellm.WordTiming{
+					{Text: "Open", StartMS: 7000, EndMS: 7500},
+					{Text: "the", StartMS: 7500, EndMS: 7900},
+					{Text: "door", StartMS: 7900, EndMS: 8500},
+					{Text: "now", StartMS: 8500, EndMS: 9200},
+					{Text: "please", StartMS: 9200, EndMS: 10000},
+				}
+			}
+		}
+		mu.Lock()
+		calls = append(calls, ids)
+		mu.Unlock()
+		return out, nil
+	}
+
+	pctx := &ProcessingContext{
+		VideoPath:      videoPath,
+		EnglishSubPath: enPath,
+		ChineseSubPath: zhPath,
+		Metadata:       map[string]interface{}{},
+	}
+	if err := processor.Process(context.Background(), pctx); err != nil {
+		t.Fatalf("Process() error = %v", err)
+	}
+	if probeCalls.Load() != 1 {
+		t.Fatalf("probe calls = %d, want 1", probeCalls.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 || len(calls[0]) != 1 || calls[0][0] != 1 || len(calls[1]) != 1 || calls[1][0] != 2 {
+		t.Fatalf("alignWords cue batches = %v, want [[1] [2]]", calls)
+	}
+	audit := llmAudit(t, llm.CacheDir)
+	if audit.ScreenPlans == nil || audit.ScreenPlans.Applied != 1 {
+		t.Fatalf("post-render audit missing applied screen plan: %+v", audit.ScreenPlans)
+	}
+}
+
+func TestLLMMergerCancellationStopsInFlightWordAlignment(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Episode.mkv")
+	if err := os.WriteFile(videoPath, []byte("synthetic video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enPath := writeSubtitleFixture(t, dir, "Episode.eng.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "The first part of a long English sentence\nand then the second part."},
+	))
+	zhPath := writeSubtitleFixture(t, dir, "Episode.chs.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "长句子的第一部分和第二部分。"},
+	))
+
+	llmStarted := make(chan struct{})
+	wordStarted := make(chan struct{})
+	release := make(chan struct{})
+	var llmOnce, wordOnce sync.Once
+	var wordCanceled atomic.Bool
+
+	llm := llmMergerTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		llmOnce.Do(func() { close(llmStarted) })
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	})
+	t.Cleanup(func() { close(release) })
+	llm.EnChars = 30
+	llm.CacheEnabled = false
+	llm.WordAlignURL = "http://word-align.invalid"
+
+	processor := newLLMTestProcessor(t, llm)
+	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+		return &executor.FFProbeOutput{
+			Streams: []executor.StreamInfo{
+				{Index: 0, CodecType: "video", Width: 1920, Height: 1080},
+				{Index: 1, CodecType: "audio", ChannelLayout: "stereo"},
+			},
+		}, nil
+	}
+	processor.alignWords = func(ctx context.Context, _ string, _ []subtitlellm.Cue, _ config.LLMConfig, _ *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
+		wordOnce.Do(func() { close(wordStarted) })
+		<-ctx.Done()
+		wordCanceled.Store(true)
+		return nil, ctx.Err()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pctx := &ProcessingContext{
+		VideoPath:      videoPath,
+		EnglishSubPath: enPath,
+		ChineseSubPath: zhPath,
+		Metadata:       map[string]interface{}{},
+	}
+	done := make(chan error, 1)
+	go func() { done <- processor.Process(ctx, pctx) }()
+
+	select {
+	case <-llmStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("LLM alignment did not start")
+	}
+	select {
+	case <-wordStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("word alignment did not start")
+	}
+	cancel()
+
+	err := <-done
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Process() error = %v, want context.Canceled", err)
+	}
+	if !wordCanceled.Load() {
+		t.Fatal("in-flight word alignment goroutine was not canceled and awaited before return")
+	}
+}
+
+func TestLLMMergerReusesPrepopulatedProbeOutput(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Episode.mkv")
+	if err := os.WriteFile(videoPath, []byte("synthetic video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enPath := writeSubtitleFixture(t, dir, "Episode.eng.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "The first part of a long English sentence\nand then the second part."},
+	))
+	zhPath := writeSubtitleFixture(t, dir, "Episode.chs.srt", srtFixture(
+		[2]string{"00:00:01,000 --> 00:00:06,000", "长句子的第一部分和第二部分。"},
+	))
+
+	llm := llmMergerTestConfig(t, pairingHandler(t))
+	llm.EnChars = 30
+	llm.WordAlignURL = "http://word-align.invalid"
+
+	precomputedProbe := &executor.FFProbeOutput{
+		Streams: []executor.StreamInfo{
+			{Index: 0, CodecType: "video", Width: 1920, Height: 800},
+			{Index: 1, CodecType: "audio", ChannelLayout: "5.1(side)", Tags: map[string]string{"language": "eng"}},
+		},
+	}
+
+	var probeCalls atomic.Int32
+	var alignCalls atomic.Int32
+	var receivedProbe *executor.FFProbeOutput
+	processor := newLLMTestProcessor(t, llm)
+	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+		probeCalls.Add(1)
+		return nil, errors.New("probe must not be called when ProbeOutput is pre-populated")
+	}
+	processor.alignWords = func(_ context.Context, _ string, _ []subtitlellm.Cue, _ config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
+		alignCalls.Add(1)
+		receivedProbe = probe
+		return subtitlellm.WordTimings{}, nil
+	}
+
+	pctx := &ProcessingContext{
+		VideoPath:      videoPath,
+		EnglishSubPath: enPath,
+		ChineseSubPath: zhPath,
+		ProbeOutput:    precomputedProbe,
+		Metadata:       map[string]interface{}{},
+	}
+	if err := processor.Process(context.Background(), pctx); err != nil {
+		t.Fatalf("Process() error = %v", err)
+	}
+	if probeCalls.Load() != 0 {
+		t.Fatalf("probe calls = %d, want 0 when ProbeOutput is pre-populated", probeCalls.Load())
+	}
+	if alignCalls.Load() != 1 {
+		t.Fatalf("alignWords calls = %d, want 1", alignCalls.Load())
+	}
+	if receivedProbe != precomputedProbe {
+		t.Fatalf("alignWords received %+v, want precomputed probe", receivedProbe)
+	}
+	content, err := os.ReadFile(pctx.MergedSubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "Style: Default,PingFang SC,70,") {
+		t.Fatalf("wide-frame style from precomputed probe not applied:\n%s", content)
 	}
 }

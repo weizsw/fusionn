@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -52,6 +53,7 @@ type AnalysisResult struct {
 	EnglishTrack *Track
 	ChineseTrack *Track
 	VideoPath    string
+	ProbeOutput  *executor.FFProbeOutput
 }
 
 // Analyzer handles subtitle detection and extraction.
@@ -68,6 +70,7 @@ type Analyzer struct {
 var (
 	extractSubtitleFunc       = executor.ExtractSubtitle
 	extractSubtitleNativeFunc = executor.ExtractSubtitleNative
+	extractSubtitlesBatchFunc = executor.ExtractSubtitles
 )
 
 // NewAnalyzer creates a new subtitle analyzer.
@@ -137,6 +140,7 @@ func (a *Analyzer) AnalyzeVideo(ctx context.Context, videoPath string) (*Analysi
 		EnglishTrack: englishTrack,
 		ChineseTrack: chineseTrack,
 		VideoPath:    videoPath,
+		ProbeOutput:  probeOutput,
 	}, nil
 }
 
@@ -495,6 +499,39 @@ func (a *Analyzer) ExtractSubtitles(ctx context.Context, result *AnalysisResult)
 	videoBase := filepath.Base(result.VideoPath)
 	videoName := strings.TrimSuffix(videoBase, filepath.Ext(videoBase))
 
+	if result.EnglishTrack != nil && result.ChineseTrack != nil && usingDefaultSingleTrackExtractors() {
+		videoDir := filepath.Dir(result.VideoPath)
+		engPath, engCodec, err := a.prepareTrackExtraction(videoDir, videoName, "eng", result.EnglishTrack)
+		if err != nil {
+			return fmt.Errorf("failed to extract English subtitle: %w", err)
+		}
+		chsPath, chsCodec, err := a.prepareTrackExtraction(videoDir, videoName, "chs", result.ChineseTrack)
+		if err != nil {
+			if a.preserveNativeASS {
+				os.Remove(engPath)
+			}
+			return fmt.Errorf("failed to extract Chinese subtitle: %w", err)
+		}
+		tracks := []executor.SubtitleExtraction{
+			{StreamIndex: result.EnglishTrack.Index, OutputPath: engPath, Codec: engCodec},
+			{StreamIndex: result.ChineseTrack.Index, OutputPath: chsPath, Codec: chsCodec},
+		}
+		if err := extractSubtitlesBatchFunc(ctx, result.VideoPath, tracks); err != nil {
+			if a.preserveNativeASS {
+				os.Remove(engPath)
+				os.Remove(chsPath)
+			}
+			return fmt.Errorf("failed to extract subtitles: %w", err)
+		}
+		result.EnglishTrack.ExtractedPath = engPath
+		log.Info(ctx, "subtitle_extracted", "English subtitle extracted",
+			zap.String("language", "eng"), zap.String("path", engPath))
+		result.ChineseTrack.ExtractedPath = chsPath
+		log.Info(ctx, "subtitle_extracted", "Chinese subtitle extracted",
+			zap.String("language", "chs"), zap.String("path", chsPath))
+		return nil
+	}
+
 	if result.EnglishTrack != nil {
 		outputPath, err := a.extractTrack(ctx, result.VideoPath, videoName, "eng", result.EnglishTrack)
 		if err != nil {
@@ -522,6 +559,32 @@ func (a *Analyzer) ExtractSubtitles(ctx context.Context, result *AnalysisResult)
 	}
 
 	return nil
+}
+
+func usingDefaultSingleTrackExtractors() bool {
+	if extractSubtitleFunc == nil || extractSubtitleNativeFunc == nil {
+		return false
+	}
+	return reflect.ValueOf(extractSubtitleFunc).Pointer() == reflect.ValueOf(executor.ExtractSubtitle).Pointer() &&
+		reflect.ValueOf(extractSubtitleNativeFunc).Pointer() == reflect.ValueOf(executor.ExtractSubtitleNative).Pointer()
+}
+
+func (a *Analyzer) prepareTrackExtraction(videoDir, videoName, suffix string, track *Track) (outputPath, codec string, err error) {
+	ext := "srt"
+	codec = "srt"
+	if a.preserveNativeASS && isASSSubtitleCodec(track.CodecName) {
+		ext = "ass"
+		codec = "copy"
+	}
+
+	if a.preserveNativeASS {
+		reserved, err := reserveExtractionPath(videoDir, videoName, suffix, ext)
+		if err != nil {
+			return "", "", err
+		}
+		return reserved, codec, nil
+	}
+	return filepath.Join(videoDir, fmt.Sprintf("%s.%s.%s", videoName, suffix, ext)), codec, nil
 }
 
 // extractTrack extracts one track. LLM mode copies native ASS/SSA streams

@@ -13,6 +13,7 @@ import (
 	"github.com/fusionn/internal/config"
 	"github.com/fusionn/internal/executor"
 	"github.com/fusionn/internal/queue"
+	"github.com/fusionn/internal/subtitlellm"
 )
 
 func newServiceForEngine(t *testing.T, subtitleCfg config.SubtitleConfig) *Service {
@@ -529,6 +530,169 @@ func TestLLMMergerCreatesAndUsesPrivateConversionCopy(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "三天后") || strings.Contains(string(content), "三天後") {
 		t.Fatalf("converted text not rendered:\n%s", content)
+	}
+}
+
+func TestAnalyzerBatchExtractionSinglePassSuccess(t *testing.T) {
+	originalBatch := extractSubtitlesBatchFunc
+	t.Cleanup(func() {
+		extractSubtitlesBatchFunc = originalBatch
+	})
+
+	var calls int
+	var gotTracks []executor.SubtitleExtraction
+	extractSubtitlesBatchFunc = func(_ context.Context, _ string, tracks []executor.SubtitleExtraction) error {
+		calls++
+		gotTracks = append([]executor.SubtitleExtraction(nil), tracks...)
+		for _, tr := range tracks {
+			if err := os.WriteFile(tr.OutputPath, []byte("extracted"), 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Episode.mkv")
+	if err := os.WriteFile(videoPath, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// LLM mode with mixed ASS + SubRip extracts both tracks in a single batch call.
+	analyzer := NewAnalyzer(nil, nil, nil, nil)
+	analyzer.SetPreserveNativeASS(true)
+	analysis := &AnalysisResult{
+		VideoPath:    videoPath,
+		EnglishTrack: &Track{Index: 2, CodecName: "ass"},
+		ChineseTrack: &Track{Index: 3, CodecName: "subrip"},
+	}
+	if err := analyzer.ExtractSubtitles(context.Background(), analysis); err != nil {
+		t.Fatalf("ExtractSubtitles(LLM): %v", err)
+	}
+	if calls != 1 || len(gotTracks) != 2 {
+		t.Fatalf("batch calls=%d tracks=%d, want 1/2", calls, len(gotTracks))
+	}
+	if gotTracks[0].StreamIndex != 2 || gotTracks[0].Codec != "copy" || !strings.HasSuffix(gotTracks[0].OutputPath, ".eng.ass") {
+		t.Fatalf("eng batch track = %+v", gotTracks[0])
+	}
+	if gotTracks[1].StreamIndex != 3 || gotTracks[1].Codec != "srt" || !strings.HasSuffix(gotTracks[1].OutputPath, ".chs.srt") {
+		t.Fatalf("chs batch track = %+v", gotTracks[1])
+	}
+	if analysis.EnglishTrack.ExtractedPath != gotTracks[0].OutputPath || analysis.ChineseTrack.ExtractedPath != gotTracks[1].OutputPath {
+		t.Fatalf("extracted paths not set on tracks: eng=%q chs=%q", analysis.EnglishTrack.ExtractedPath, analysis.ChineseTrack.ExtractedPath)
+	}
+
+	// DuoSubs mode uses deterministic sidecar paths and SRT codecs in one batch call.
+	duo := NewAnalyzer(nil, nil, nil, nil)
+	duoAnalysis := &AnalysisResult{
+		VideoPath:    videoPath,
+		EnglishTrack: &Track{Index: 2, CodecName: "ass"},
+		ChineseTrack: &Track{Index: 3, CodecName: "ass"},
+	}
+	if err := duo.ExtractSubtitles(context.Background(), duoAnalysis); err != nil {
+		t.Fatalf("ExtractSubtitles(DuoSubs): %v", err)
+	}
+	if calls != 2 || len(gotTracks) != 2 {
+		t.Fatalf("batch calls=%d tracks=%d, want 2/2", calls, len(gotTracks))
+	}
+	if gotTracks[0].Codec != "srt" || gotTracks[0].OutputPath != filepath.Join(dir, "Episode.eng.srt") {
+		t.Fatalf("duo eng batch track = %+v", gotTracks[0])
+	}
+	if gotTracks[1].Codec != "srt" || gotTracks[1].OutputPath != filepath.Join(dir, "Episode.chs.srt") {
+		t.Fatalf("duo chs batch track = %+v", gotTracks[1])
+	}
+}
+
+func TestAnalyzerBatchExtractionFailureCleansUpTempFiles(t *testing.T) {
+	originalBatch := extractSubtitlesBatchFunc
+	t.Cleanup(func() {
+		extractSubtitlesBatchFunc = originalBatch
+	})
+
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Episode.mkv")
+	if err := os.WriteFile(videoPath, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "Episode.eng.srt")
+	if err := os.WriteFile(existing, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	extractSubtitlesBatchFunc = func(_ context.Context, _ string, tracks []executor.SubtitleExtraction) error {
+		// Simulate partial output written before ffmpeg exits with an error.
+		if len(tracks) > 0 {
+			_ = os.WriteFile(tracks[0].OutputPath, []byte("partial"), 0o644)
+		}
+		return errors.New("simulated batch ffmpeg failure")
+	}
+
+	analyzer := NewAnalyzer(nil, nil, nil, nil)
+	analyzer.SetPreserveNativeASS(true)
+	analysis := &AnalysisResult{
+		VideoPath:    videoPath,
+		EnglishTrack: &Track{Index: 2, CodecName: "ass"},
+		ChineseTrack: &Track{Index: 3, CodecName: "ass"},
+	}
+	err := analyzer.ExtractSubtitles(context.Background(), analysis)
+	if err == nil || !strings.Contains(err.Error(), "failed to extract subtitles") {
+		t.Fatalf("ExtractSubtitles() error = %v, want batch failure", err)
+	}
+	if analysis.EnglishTrack.ExtractedPath != "" || analysis.ChineseTrack.ExtractedPath != "" {
+		t.Fatalf("failed batch left ExtractedPath set: eng=%q chs=%q", analysis.EnglishTrack.ExtractedPath, analysis.ChineseTrack.ExtractedPath)
+	}
+	data, err := os.ReadFile(existing)
+	if err != nil || string(data) != "keep me" {
+		t.Fatalf("existing sidecar touched: err=%v data=%q", err, data)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".fusionn-extract-") {
+			t.Fatalf("failed batch extraction left temp file %q", entry.Name())
+		}
+	}
+}
+
+func TestMergeJobProbeRoundTrip(t *testing.T) {
+	pctx := &ProcessingContext{
+		JobID:     "job-probe",
+		VideoPath: "/media/Show.mkv",
+		Analysis: &AnalysisResult{
+			ProbeOutput: &executor.FFProbeOutput{
+				Streams: []executor.StreamInfo{
+					{Index: 0, CodecType: "video", Width: 640, Height: 480, Disposition: map[string]int{"attached_pic": 1}},
+					{Index: 1, CodecType: "video", Width: 1920, Height: 800},
+					{Index: 2, CodecType: "audio", ChannelLayout: "stereo", Tags: map[string]string{"language": "jpn"}},
+					{Index: 3, CodecType: "audio", ChannelLayout: "5.1(side)", Tags: map[string]string{"language": "eng"}},
+				},
+			},
+		},
+	}
+
+	job := newMergeJob(pctx, "req-probe")
+	if !job.HasProbe || job.VideoWidth != 1920 || job.VideoHeight != 800 || !job.HasAudioStream || job.AudioStreamIndex != 3 || job.AudioChannelLayout != "5.1(side)" {
+		t.Fatalf("unexpected job probe fields: %+v", job)
+	}
+
+	rebuilt := newMergeProcessingContext(job)
+	if rebuilt.ProbeOutput == nil {
+		t.Fatal("rebuilt ProbeOutput is nil")
+	}
+	w, h, ok := videoDimensions(rebuilt.ProbeOutput)
+	if !ok || w != 1920 || h != 800 {
+		t.Fatalf("rebuilt dimensions = (%d, %d, %v), want (1920, 800, true)", w, h, ok)
+	}
+	audio := subtitlellm.SelectWordAlignAudioStream(rebuilt.ProbeOutput)
+	if audio == nil || audio.Index != 3 || audio.ChannelLayout != "5.1(side)" {
+		t.Fatalf("rebuilt audio stream = %+v, want index 3 / 5.1(side)", audio)
+	}
+
+	noProbe := newMergeProcessingContext(&queue.MergeJob{JobID: "job-no-probe"})
+	if noProbe.ProbeOutput != nil {
+		t.Fatalf("expected nil ProbeOutput when HasProbe is false, got %+v", noProbe.ProbeOutput)
 	}
 }
 

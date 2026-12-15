@@ -13,16 +13,22 @@ import (
 
 // MergeJob represents a subtitle merge job.
 type MergeJob struct {
-	JobID            string
-	ParentJobID      string // translation Job a callback merge job came from
-	RequestID        string // HTTP request that queued the job
-	VideoPath        string
-	EnglishPath      string
-	ChinesePath      string
-	MediaTitle       string
-	MediaType        string
-	ChineseSubSource string
-	NeedsConversion  bool // Traditional Chinese track, converted by the merge stage
+	JobID              string
+	ParentJobID        string // translation Job a callback merge job came from
+	RequestID          string // HTTP request that queued the job
+	VideoPath          string
+	EnglishPath        string
+	ChinesePath        string
+	MediaTitle         string
+	MediaType          string
+	ChineseSubSource   string
+	NeedsConversion    bool // Traditional Chinese track, converted by the merge stage
+	HasProbe           bool
+	VideoWidth         int
+	VideoHeight        int
+	HasAudioStream     bool
+	AudioStreamIndex   int
+	AudioChannelLayout string
 }
 
 // JobHandler is a function that processes a merge job.
