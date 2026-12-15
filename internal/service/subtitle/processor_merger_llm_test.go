@@ -1193,9 +1193,10 @@ func TestLLMMergerAlignsDeltaScreenPlanCuesAfterAlignment(t *testing.T) {
 		out := subtitlellm.WordTimings{}
 		for i, c := range cues {
 			ids[i] = c.ID
-			if c.ID == 1 {
+			switch c.ID {
+			case 1:
 				out[1] = []subtitlellm.WordTiming{{Text: "The", StartMS: 1000, EndMS: 1500}}
-			} else if c.ID == 2 {
+			case 2:
 				out[2] = []subtitlellm.WordTiming{
 					{Text: "Open", StartMS: 7000, EndMS: 7500},
 					{Text: "the", StartMS: 7500, EndMS: 7900},

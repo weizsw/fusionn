@@ -11,12 +11,10 @@ import (
 
 // writeFonts materializes the embedded Go fonts into a temp dir so the real
 // parse/match/advance path is exercised without depending on host fonts.
-func writeFonts(t *testing.T, dir string, bold, regular bool) {
+func writeFonts(t *testing.T, dir string, bold bool) {
 	t.Helper()
-	if regular {
-		if err := os.WriteFile(filepath.Join(dir, "Go-Regular.ttf"), goregular.TTF, 0644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "Go-Regular.ttf"), goregular.TTF, 0644); err != nil {
+		t.Fatal(err)
 	}
 	if bold {
 		if err := os.WriteFile(filepath.Join(dir, "Go-Bold.ttf"), gobold.TTF, 0644); err != nil {
@@ -27,7 +25,7 @@ func writeFonts(t *testing.T, dir string, bold, regular bool) {
 
 func TestMeasureTextWidthRealFontFaceSelection(t *testing.T) {
 	regularOnly := t.TempDir()
-	writeFonts(t, regularOnly, false, true)
+	writeFonts(t, regularOnly, false)
 
 	wReg, okReg := MeasureTextWidth("Hello World", "Go", 40, 100, 0, false, regularOnly)
 	if !okReg || wReg <= 0 {
@@ -42,7 +40,7 @@ func TestMeasureTextWidthRealFontFaceSelection(t *testing.T) {
 	// Italic is not requested by this style, and a reverse lookup must not
 	// accept an italic face as the regular one.
 	both := t.TempDir()
-	writeFonts(t, both, true, true)
+	writeFonts(t, both, true)
 	wBold, okBold := MeasureTextWidth("Hello World", "Go", 40, 100, 0, true, both)
 	if !okBold || wBold <= 0 {
 		t.Fatalf("bold face: expected usable width, got ok=%v w=%f", okBold, wBold)
@@ -51,7 +49,7 @@ func TestMeasureTextWidthRealFontFaceSelection(t *testing.T) {
 
 func TestMeasureTextWidthScaleSpacingAndMissingGlyph(t *testing.T) {
 	dir := t.TempDir()
-	writeFonts(t, dir, false, true)
+	writeFonts(t, dir, false)
 
 	base, ok := MeasureTextWidth("Hello World", "Go", 40, 100, 0, false, dir)
 	if !ok {
@@ -116,7 +114,7 @@ func TestFindFontFilenameHintFastPathAndFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fastDir, "000_corrupt.ttf"), []byte("not a font"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	writeFonts(t, fastDir, false, true)
+	writeFonts(t, fastDir, false)
 	wFast, okFast := MeasureTextWidth("Hello World", "Go", 40, 100, 0, false, fastDir)
 	if !okFast || wFast <= 0 {
 		t.Fatalf("fast path: expected usable width, got ok=%v w=%f", okFast, wFast)

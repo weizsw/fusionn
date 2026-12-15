@@ -460,7 +460,7 @@ func TestWordAlignmentPersistentCacheHitAndInvalidation(t *testing.T) {
 	}
 
 	// Run 1: cold miss -> extracts + HTTP + writes disk cache records.
-	first, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract, 4)
+	first, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract)
 	if err != nil {
 		t.Fatalf("run 1: %v", err)
 	}
@@ -480,7 +480,7 @@ func TestWordAlignmentPersistentCacheHitAndInvalidation(t *testing.T) {
 	}
 
 	// Run 2: warm hit -> skips BOTH ffmpeg extraction and HTTP, touches cache files.
-	second, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract, 4)
+	second, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract)
 	if err != nil {
 		t.Fatalf("run 2: %v", err)
 	}
@@ -505,7 +505,7 @@ func TestWordAlignmentPersistentCacheHitAndInvalidation(t *testing.T) {
 	if err := os.Chtimes(videoPath, newTime, newTime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract, 4); err != nil {
+	if _, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract); err != nil {
 		t.Fatalf("run 3: %v", err)
 	}
 	if httpCalls.Load() != 2 || extractCalls.Load() != 4 {
@@ -519,7 +519,7 @@ func TestWordAlignmentPersistentCacheHitAndInvalidation(t *testing.T) {
 	if err := os.Chtimes(videoPath, newTime, newTime); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract, 4); err != nil {
+	if _, err := alignWordCuesWithCache(context.Background(), videoPath, cues, cfg, audio, extract); err != nil {
 		t.Fatalf("run 4: %v", err)
 	}
 	if httpCalls.Load() != 3 || extractCalls.Load() != 6 {

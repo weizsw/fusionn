@@ -128,7 +128,7 @@ func AlignWordCuesWithProbe(ctx context.Context, videoPath string, cues []Cue, c
 		}
 		return data, start, nil
 	}
-	return alignWordCuesWithCache(ctx, videoPath, cues, cfg, audio, extract, wordAlignBatchSize)
+	return alignWordCuesWithCache(ctx, videoPath, cues, cfg, audio, extract)
 }
 
 type wordAlignCacheRecord struct {
@@ -219,7 +219,6 @@ func alignWordCuesWithCache(
 	cfg config.LLMConfig,
 	audio *executor.StreamInfo,
 	extract func(context.Context, Cue) ([]byte, int, error),
-	batchSize int,
 ) (WordTimings, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -271,7 +270,7 @@ func alignWordCuesWithCache(
 		}
 	}
 
-	aligned, err := collectWordTimingsBatchedWithHook(ctx, uncached, cfg, extract, batchSize, onAligned)
+	aligned, err := collectWordTimingsBatchedWithHook(ctx, uncached, cfg, extract, wordAlignBatchSize, onAligned)
 	for id, words := range aligned {
 		result[id] = words
 	}

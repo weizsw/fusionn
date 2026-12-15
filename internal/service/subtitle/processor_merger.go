@@ -281,7 +281,6 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 
 	if !probed {
 		probeOut, probeErr = p.probeVideo(ctx, pctx)
-		probed = true
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -354,7 +353,7 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 	if planAudit != nil {
 		audit.ScreenPlans = subtitlellm.MergeScreenPlanAudits(audit.ScreenPlans, planAudit)
 		p.logScreenPlanAudit(ctx, audit.ScreenPlans)
-		if err := p.persistLLMAudit(ctx, outputDir, bundle, mapping, audit); err != nil {
+		if err := p.persistLLMAudit(outputDir, bundle, mapping, audit); err != nil {
 			return fmt.Errorf("persist alignment artifacts: %w", err)
 		}
 	}
@@ -538,7 +537,7 @@ func (p *MergerProcessor) persistLLMArtifacts(ctx context.Context, outputDir str
 
 // persistLLMAudit updates only alignment/audit.json after rendering completes,
 // avoiding rewriting unchanged sources.json and mapping.json.
-func (p *MergerProcessor) persistLLMAudit(ctx context.Context, outputDir string, bundle subtitlellm.Bundle, mapping subtitlellm.Mapping, audit subtitlellm.Audit) error {
+func (p *MergerProcessor) persistLLMAudit(outputDir string, bundle subtitlellm.Bundle, mapping subtitlellm.Mapping, audit subtitlellm.Audit) error {
 	if !p.llmConfig.CacheEnabled || mapping.Fingerprint == "" {
 		return nil
 	}
