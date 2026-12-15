@@ -1,5 +1,6 @@
 """Test the HTTP contract without loading model dependencies."""
 
+import http.client
 import json
 import logging
 import os
@@ -10,11 +11,12 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from concurrent.futures.process import BrokenProcessPool
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -28,14 +30,14 @@ for _display_handler in list(logging.getLogger().handlers):
     logging.getLogger().removeHandler(_display_handler)
 
 
-def multipart_body(fields):
+def multipart_body(fields, filenames=None):
+    filenames = filenames or {}
     body = b""
     for name, value in fields.items():
-        body += (
-            f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
-            + value
-            + b"\r\n"
-        )
+        disposition = f'Content-Disposition: form-data; name="{name}"'
+        if name in filenames:
+            disposition += f'; filename="{filenames[name]}"'
+        body += f"--{BOUNDARY}\r\n{disposition}\r\n\r\n".encode() + value + b"\r\n"
     return body + f"--{BOUNDARY}--\r\n".encode()
 
 
@@ -62,6 +64,7 @@ class StubAligner:
 
     def __init__(self):
         self.received = None
+        self.received_batch = None
         self.failure = None
         self.delay = 0.0
 
@@ -77,6 +80,22 @@ class StubAligner:
             raise self.failure
         self.model_loaded = True
         return [{"text": "First", "start_time": 0.2, "end_time": 0.5}]
+
+    def align_batch(self, items, request_context=None):
+        self.received_batch = list(items)
+        if request_context is not None:
+            request_context["queue_ms"] = 1.5
+            request_context["worker_ms"] = 2.5
+            request_context["cold_start"] = True
+        if self.delay:
+            time.sleep(self.delay)
+        if self.failure is not None:
+            raise self.failure
+        self.model_loaded = True
+        return [
+            [{"text": f"Word{i}", "start_time": round(0.1 * (i + 1), 1), "end_time": round(0.1 * (i + 2), 1)}]
+            for i in range(len(items))
+        ]
 
 
 class RecordingHandler(logging.Handler):
@@ -133,6 +152,52 @@ class ServiceTest(unittest.TestCase):
                 httpd.server_close()
                 thread.join(timeout=3)
 
+    def test_http11_keep_alive_reuses_single_tcp_connection(self):
+        aligner = StubAligner()
+        with patch.object(server, "ALIGNER", aligner):
+            httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+            try:
+                conn.request("GET", "/health")
+                first = conn.getresponse()
+                first_body = json.loads(first.read())
+                self.assertEqual(first.version, 11)
+                self.assertEqual(first.status, 200)
+                self.assertFalse(first.will_close)
+                self.assertEqual(first_body["status"], "ok")
+                first_sock = conn.sock
+                self.assertIsNotNone(first_sock)
+                first_local = first_sock.getsockname()
+
+                body = multipart_body({"file": b"WAV input", "text": b"First second.", "language": b"English"})
+                conn.request(
+                    "POST",
+                    "/align",
+                    body=body,
+                    headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"},
+                )
+                second = conn.getresponse()
+                second_body = json.loads(second.read())
+                self.assertEqual(second.version, 11)
+                self.assertEqual(second.status, 200)
+                self.assertFalse(second.will_close)
+                self.assertEqual(second_body["words"][0]["text"], "First")
+                self.assertIs(conn.sock, first_sock)
+                self.assertEqual(conn.sock.getsockname(), first_local)
+
+                conn.request("PATCH", "/align")
+                rejected = conn.getresponse()
+                rejected.read()
+                self.assertEqual(rejected.status, 501)
+                self.assertTrue(rejected.will_close)
+            finally:
+                conn.close()
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=3)
+
 
 class LoggingTest(unittest.TestCase):
     """Check the structured log contract: one terminal summary, safe fields, quiet health."""
@@ -169,12 +234,14 @@ class LoggingTest(unittest.TestCase):
                 return result
             time.sleep(0.02)
 
-    def terminal_events(self):
+    def terminal_events(self, request_id=None):
         def collect(records):
             return [
                 record
                 for record in records
-                if getattr(record, "event", None) == "request_completed" and record.levelno >= logging.INFO
+                if getattr(record, "event", None) == "request_completed"
+                and record.levelno >= logging.INFO
+                and (request_id is None or record_fields(record).get("request_id") == request_id)
             ]
 
         return self.wait_for(collect)
@@ -188,6 +255,30 @@ class LoggingTest(unittest.TestCase):
         if request_id is not None:
             headers["X-Request-ID"] = request_id
         return Request(self.base + "/align", data=data, headers=headers)
+
+    def upload_batch(self, manifest=None, files=None, fields=None, request_id=None, content_type=None, data=None):
+        if data is None:
+            if fields is None:
+                manifest_obj = (
+                    manifest
+                    if manifest is not None
+                    else {
+                        "items": [
+                            {"text": "First line.", "language": "English"},
+                            {"text": "Second line."},
+                        ]
+                    }
+                )
+                fields = {"manifest": json.dumps(manifest_obj).encode("utf-8")}
+                file_map = files if files is not None else {0: b"WAV0", 1: b"WAV11"}
+                for index, payload in file_map.items():
+                    fields[f"file_{index}"] = payload
+            filenames = {name: f"clip_{name.split('_', 1)[1]}.wav" for name in fields if name.startswith("file_")}
+            data = multipart_body(fields, filenames=filenames)
+        headers = {"Content-Type": content_type or f"multipart/form-data; boundary={BOUNDARY}"}
+        if request_id is not None:
+            headers["X-Request-ID"] = request_id
+        return Request(self.base + "/align/batch", data=data, headers=headers)
 
     def test_success_request_logs_one_summary_with_timings(self):
         request = self.upload(request_id="review-success")
@@ -210,7 +301,151 @@ class LoggingTest(unittest.TestCase):
         self.assertEqual(fields["worker_ms"], 2.5)
         self.assertIs(fields["cold_start"], True)
         self.assertGreaterEqual(float(fields["duration_ms"]), 0.0)
+        self.assertNotIn("item_count", fields)
         self.assertNotIn("reason", fields)
+
+    def test_batch_success_and_structured_log_fields(self):
+        request = self.upload_batch(request_id="review-batch")
+        with urlopen(request, timeout=3) as response:
+            self.assertEqual(response.headers["X-Request-ID"], "review-batch")
+            payload = json.load(response)
+        self.assertEqual(
+            self.aligner.received_batch,
+            [(b"WAV0", "First line."), (b"WAV11", "Second line.")],
+        )
+        self.assertEqual(
+            payload,
+            {
+                "results": [
+                    {"words": [{"text": "Word0", "start_time": 0.1, "end_time": 0.2}]},
+                    {"words": [{"text": "Word1", "start_time": 0.2, "end_time": 0.3}]},
+                ]
+            },
+        )
+        summaries = self.terminal_events()
+        self.assertEqual(len(summaries), 1)
+        fields = record_fields(summaries[0])
+        self.assertEqual(summaries[0].levelno, logging.INFO)
+        self.assertEqual(fields["method"], "POST")
+        self.assertEqual(fields["route"], "align_batch")
+        self.assertEqual(fields["status"], 200)
+        self.assertEqual(fields["request_id"], "review-batch")
+        self.assertEqual(fields["outcome"], "ok")
+        self.assertEqual(fields["item_count"], 2)
+        self.assertEqual(fields["audio_bytes"], 9)
+        self.assertEqual(fields["text_chars"], 23)
+        self.assertEqual(fields["word_count"], 2)
+        self.assertEqual(fields["queue_ms"], 1.5)
+        self.assertEqual(fields["worker_ms"], 2.5)
+        self.assertIs(fields["cold_start"], True)
+        self.assertGreaterEqual(float(fields["duration_ms"]), 0.0)
+        self.assertNotIn("reason", fields)
+
+    def test_batch_bad_inputs_return_400(self):
+        too_many_items = [{"text": f"Line {i}", "language": "English"} for i in range(server.MAX_BATCH_ITEMS + 1)]
+        too_many_files = {i: b"WAV" for i in range(server.MAX_BATCH_ITEMS + 1)}
+        cases = [
+            ("missing_manifest", self.upload_batch(fields={"file_0": b"WAV0"}), "missing_field"),
+            ("invalid_utf8", self.upload_batch(fields={"manifest": b"\xff\xfe", "file_0": b"WAV0"}), "invalid_utf8"),
+            ("bad_json", self.upload_batch(fields={"manifest": b"{bad", "file_0": b"WAV0"}), "invalid_input"),
+            ("missing_items_list", self.upload_batch(manifest={"wrong": []}), "invalid_input"),
+            ("empty_items", self.upload_batch(manifest={"items": []}, files={}), "invalid_input"),
+            ("too_many_items", self.upload_batch(manifest={"items": too_many_items}, files=too_many_files), "invalid_input"),
+            ("missing_file", self.upload_batch(files={0: b"WAV0"}), "missing_field"),
+            (
+                "unsupported_language",
+                self.upload_batch(
+                    manifest={"items": [{"text": "First.", "language": "Chinese"}]},
+                    files={0: b"WAV0"},
+                ),
+                "unsupported_language",
+            ),
+            (
+                "empty_text",
+                self.upload_batch(
+                    manifest={"items": [{"text": "   ", "language": "English"}]},
+                    files={0: b"WAV0"},
+                ),
+                "invalid_input",
+            ),
+            (
+                "bad_content_type",
+                self.upload_batch(data=b"{}", content_type="application/json"),
+                "bad_content_type",
+            ),
+        ]
+        for label, request, reason in cases:
+            with self.subTest(case=label):
+                self.records.clear()
+                with self.assertRaises(HTTPError) as caught:
+                    urlopen(request, timeout=3)
+                with caught.exception as response:
+                    self.assertEqual(response.code, 400)
+                    body = json.load(response)
+                    if reason == "unsupported_language":
+                        self.assertIn("English", body["error"])
+                summaries = self.terminal_events()
+                self.assertEqual(len(summaries), 1)
+                fields = record_fields(summaries[0])
+                self.assertEqual(fields["route"], "align_batch")
+                self.assertEqual(fields["reason"], reason)
+
+    def test_batch_oversized_request_returns_413(self):
+        client = socket.create_connection(("127.0.0.1", self.httpd.server_port), timeout=3)
+        try:
+            client.sendall(
+                b"POST /align/batch HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Content-Type: multipart/form-data; boundary=x\r\n"
+                + f"Content-Length: {server.MAX_BATCH_REQUEST_BYTES + 1}\r\n".encode()
+                + b"X-Request-ID: review-batch-413\r\n\r\n"
+            )
+            response = client.makefile("rb").read()
+        finally:
+            client.close()
+        self.assertIn(b" 413 ", response.split(b"\r\n", 1)[0])
+        self.assertIn(b"X-Request-ID: review-batch-413", response)
+        fields = record_fields(self.terminal_events()[0])
+        self.assertEqual(fields["route"], "align_batch")
+        self.assertEqual(fields["status"], 413)
+        self.assertEqual(fields["reason"], "request_too_large")
+        self.assertEqual(fields["request_id"], "review-batch-413")
+        self.assertNotIn("item_count", fields)
+        self.assertNotIn("audio_bytes", fields)
+
+    def test_batch_worker_crash_returns_503(self):
+        self.aligner.failure = BrokenProcessPool("worker stopped")
+        try:
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(self.upload_batch(request_id="review-batch-503"), timeout=3)
+            with caught.exception as response:
+                self.assertEqual(response.code, 503)
+            summaries = self.terminal_events()
+            self.assertEqual(len(summaries), 1)
+            fields = record_fields(summaries[0])
+            self.assertEqual(summaries[0].levelname, "ERROR")
+            self.assertEqual(fields["route"], "align_batch")
+            self.assertEqual(fields["status"], 503)
+            self.assertEqual(fields["reason"], "worker_crashed")
+            self.assertEqual(fields["item_count"], 2)
+            self.assertEqual(fields["queue_ms"], 1.5)
+            self.assertEqual(fields["worker_ms"], 2.5)
+            self.assertIs(fields["cold_start"], True)
+        finally:
+            self.aligner.failure = None
+
+    def test_batch_content_never_reaches_the_log(self):
+        secret = "BatchSecretLine99"
+        request = self.upload_batch(
+            manifest={"items": [{"text": secret, "language": "English"}]},
+            files={0: b"BATCH-SECRET-AUDIO"},
+            request_id="review-batch-secret",
+        )
+        with urlopen(request, timeout=3) as response:
+            response.read()
+        self.assertEqual(len(self.terminal_events(request_id="review-batch-secret")), 1)
+        logged = " ".join(render_record(record) for record in self.records)
+        self.assertNotIn(secret, logged)
+        self.assertNotIn("BATCH-SECRET-AUDIO", logged)
 
     def test_empty_result_is_a_warning(self):
         self.aligner.align = lambda audio_bytes, text, request_context=None: []
@@ -266,11 +501,7 @@ class LoggingTest(unittest.TestCase):
             with caught.exception as response:
                 self.assertEqual(response.code, 501)
                 self.assertEqual(response.headers["X-Request-ID"], f"review-{method}")
-            protocols = [
-                record
-                for record in self.terminal_events()
-                if record_fields(record)["request_id"] == f"review-{method}"
-            ]
+            protocols = self.terminal_events(request_id=f"review-{method}")
             self.assertEqual(len(protocols), 1)
             fields = record_fields(protocols[0])
             self.assertEqual(protocols[0].levelno, logging.WARNING)
@@ -291,11 +522,7 @@ class LoggingTest(unittest.TestCase):
             with caught.exception as response:
                 self.assertEqual(response.code, status)
                 self.assertEqual(response.headers["X-Request-ID"], request.headers["X-request-id"])
-            summaries = [
-                record
-                for record in self.terminal_events()
-                if record_fields(record)["request_id"] == request.headers["X-request-id"]
-            ]
+            summaries = self.terminal_events(request_id=request.headers["X-request-id"])
             self.assertEqual(len(summaries), 1)
             fields = record_fields(summaries[0])
             self.assertEqual(summaries[0].levelno, logging.WARNING)
@@ -445,6 +672,13 @@ class ModelLifecycleTest(unittest.TestCase):
         work = patch.object(server, "align_clip", return_value=[{"text": "First"}])
         self.work = work.start()
         self.addCleanup(work.stop)
+        batch_work = patch.object(
+            server,
+            "align_clips",
+            return_value=[[{"text": "First"}], [{"text": "Second"}]],
+        )
+        self.batch_work = batch_work.start()
+        self.addCleanup(batch_work.stop)
 
     def new_pool(self, **kwargs):
         self.assertEqual(kwargs["max_workers"], 1)
@@ -594,6 +828,142 @@ class ModelLifecycleTest(unittest.TestCase):
             self.assertEqual(self.new_aligner(idle_seconds=None).idle_seconds, 120)
         with self.assertRaises(ValueError):
             server.Aligner(idle_seconds=0)
+
+    def test_align_batch_shares_worker_pool_and_recovers_from_crash(self):
+        aligner = self.new_aligner(idle_seconds=5)
+        first_ctx = {"request_id": "single-1"}
+        batch_ctx = {"request_id": "batch-1"}
+        self.assertEqual(aligner.align(b"audio", "First", first_ctx), [{"text": "First"}])
+        results = aligner.align_batch([(b"a1", "First"), (b"a2", "Second")], batch_ctx)
+        self.assertEqual(results, [[{"text": "First"}], [{"text": "Second"}]])
+        self.assertEqual(len(self.pools), 1)
+        self.assertTrue(first_ctx["cold_start"])
+        self.assertFalse(batch_ctx["cold_start"])
+        self.batch_work.side_effect = BrokenProcessPool("worker stopped")
+        with self.assertRaises(BrokenProcessPool):
+            aligner.align_batch([(b"a1", "First")], {"request_id": "batch-crash"})
+        self.assertFalse(aligner.model_loaded)
+        self.assertTrue(self.pools[0].stopped.is_set())
+        self.batch_work.side_effect = None
+        aligner.align_batch([(b"a1", "First")], {"request_id": "batch-recover"})
+        self.assertEqual(len(self.pools), 2)
+        self.assertTrue(aligner.model_loaded)
+
+
+class FakeAudio:
+    def __init__(self, length, ndim=1):
+        self._length = length
+        self.ndim = ndim
+
+    def __len__(self):
+        return self._length
+
+
+class FakeInputs(dict):
+    def to(self, device, dtype):
+        return self
+
+
+class ModelAlignerTest(unittest.TestCase):
+    def _fake_modules(self):
+        fake_sf = types.ModuleType("soundfile")
+        fake_sf.read = MagicMock(return_value=(FakeAudio(1600), 16000))
+
+        fake_torch = types.ModuleType("torch")
+        fake_torch.float32 = "float32"
+        fake_torch.set_num_threads = MagicMock()
+        fake_torch.inference_mode = MagicMock(side_effect=lambda: contextmanager(lambda: (yield))())
+
+        processor = MagicMock()
+        processor.prepare_forced_aligner_inputs.side_effect = (
+            lambda audio, transcript, language: (
+                FakeInputs(input_ids="ids"),
+                [["w1"]] if isinstance(transcript, str) else [["w1"], ["w2"]],
+            )
+        )
+        processor.decode_forced_alignment.side_effect = (
+            lambda **kwargs: [[{"text": word[0], "start_time": 0.0, "end_time": 0.1}] for word in kwargs["word_lists"]]
+        )
+
+        model = MagicMock()
+        model.device = "cpu"
+        model.dtype = "float32"
+        model.config.timestamp_token_id = 42
+        model.eval.return_value = model
+        model.return_value = types.SimpleNamespace(logits="logits")
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.AutoProcessor = MagicMock()
+        fake_transformers.AutoProcessor.from_pretrained.return_value = processor
+        fake_transformers.AutoModelForTokenClassification = MagicMock()
+        fake_transformers.AutoModelForTokenClassification.from_pretrained.return_value = model
+
+        fake_utils = types.ModuleType("transformers.utils")
+        fake_utils_logging = types.ModuleType("transformers.utils.logging")
+        fake_utils_logging.disable_progress_bar = MagicMock()
+        fake_utils.logging = fake_utils_logging
+        fake_transformers.utils = fake_utils
+
+        modules = {
+            "soundfile": fake_sf,
+            "torch": fake_torch,
+            "transformers": fake_transformers,
+            "transformers.utils": fake_utils,
+            "transformers.utils.logging": fake_utils_logging,
+        }
+        return modules, fake_sf, fake_torch, fake_transformers, processor, model
+
+    def test_lazy_load_once_and_single_vs_batch_inputs(self):
+        modules, fake_sf, fake_torch, fake_transformers, processor, _ = self._fake_modules()
+        with patch.dict(sys.modules, modules):
+            aligner = server.ModelAligner()
+            single = aligner.align(b"wav0", "Hello", request_id="r1")
+            batch = aligner.align_batch([(b"wav1", "One"), (b"wav2", "Two")], request_id="r2")
+
+        self.assertEqual(single, [{"text": "w1", "start_time": 0.0, "end_time": 0.1}])
+        self.assertEqual(
+            batch,
+            [
+                [{"text": "w1", "start_time": 0.0, "end_time": 0.1}],
+                [{"text": "w2", "start_time": 0.0, "end_time": 0.1}],
+            ],
+        )
+        self.assertIs(aligner._sf, fake_sf)
+        self.assertIs(aligner._torch, fake_torch)
+        self.assertEqual(fake_transformers.AutoProcessor.from_pretrained.call_count, 1)
+        self.assertEqual(fake_transformers.AutoModelForTokenClassification.from_pretrained.call_count, 1)
+        self.assertEqual(fake_torch.set_num_threads.call_count, 1)
+
+        first_call = processor.prepare_forced_aligner_inputs.call_args_list[0].kwargs
+        self.assertIsInstance(first_call["audio"], FakeAudio)
+        self.assertEqual(first_call["transcript"], "Hello")
+        self.assertEqual(first_call["language"], "English")
+
+        second_call = processor.prepare_forced_aligner_inputs.call_args_list[1].kwargs
+        self.assertIsInstance(second_call["audio"], list)
+        self.assertEqual(len(second_call["audio"]), 2)
+        self.assertEqual(second_call["transcript"], ["One", "Two"])
+        self.assertEqual(second_call["language"], ["English", "English"])
+
+    def test_validation_and_decoded_count_mismatch(self):
+        modules, fake_sf, _, _, processor, _ = self._fake_modules()
+        with patch.dict(sys.modules, modules):
+            aligner = server.ModelAligner()
+            with self.assertRaises(ValueError):
+                aligner.align_batch([])
+            with self.assertRaises(ValueError):
+                aligner.align_batch([(b"wav", "Hi")] * (server.MAX_BATCH_ITEMS + 1))
+            with self.assertRaises(ValueError):
+                aligner.align_batch([(b"wav", "   ")])
+
+            fake_sf.read.return_value = (FakeAudio(1600), 8000)
+            with self.assertRaises(ValueError):
+                aligner.align_batch([(b"wav", "Hi")])
+
+            fake_sf.read.return_value = (FakeAudio(1600), 16000)
+            processor.decode_forced_alignment.side_effect = lambda **kwargs: [[{"text": "only-one"}]]
+            with self.assertRaises(RuntimeError):
+                aligner.align_batch([(b"wav1", "One"), (b"wav2", "Two")])
 
 
 class ShutdownSignalTest(unittest.TestCase):

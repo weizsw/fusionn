@@ -26,6 +26,8 @@ from multiprocessing import get_context
 import logfmt
 
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_BATCH_REQUEST_BYTES = 16 * 1024 * 1024
+MAX_BATCH_ITEMS = 8
 MODEL_ID = os.environ.get("ALIGN_MODEL", "Qwen/Qwen3-ForcedAligner-0.6B-hf")
 
 # The shared renderer owns the format, level and redaction policy. Requests and
@@ -46,52 +48,93 @@ class ModelAligner:
     def __init__(self):
         self.model = None
         self.processor = None
+        self._sf = None
+        self._torch = None
         self.lock = threading.Lock()
 
-    def align(self, audio_bytes: bytes, text: str, request_id: str | None = None) -> list[dict]:
-        import soundfile as sf
-        import torch
+    def _ensure_soundfile(self):
+        if self._sf is None:
+            import soundfile as sf
+
+            self._sf = sf
+        return self._sf
+
+    def _ensure_loaded(self, request_id: str | None = None):
+        if self.model is not None:
+            return
+        if self._sf is None:
+            import soundfile as sf
+
+            self._sf = sf
+        if self._torch is None:
+            import torch
+
+            self._torch = torch
         from transformers import AutoModelForTokenClassification, AutoProcessor
         from transformers.utils.logging import disable_progress_bar
 
         disable_progress_bar()
+        self._torch.set_num_threads(int(os.environ.get("ALIGN_THREADS", "4")))
+        WORKER_LOG.info("model_load_started", "Model load started",
+                        model=MODEL_ID, request_id=request_id)
+        load_start = time.perf_counter()
+        processor = AutoProcessor.from_pretrained(MODEL_ID)
+        model = AutoModelForTokenClassification.from_pretrained(
+            MODEL_ID, dtype=self._torch.float32, attn_implementation="sdpa"
+        ).eval()
+        self.processor, self.model = processor, model
+        WORKER_LOG.info(
+            "model_load_completed",
+            "Model load completed",
+            model=MODEL_ID,
+            device=str(model.device),
+            load_ms=round((time.perf_counter() - load_start) * 1000, 1),
+            request_id=request_id,
+        )
 
-        audio, sample_rate = sf.read(io.BytesIO(audio_bytes), dtype="float32")
-        if sample_rate != 16000 or audio.ndim != 1 or not 0 < len(audio) <= 31 * 16000:
-            raise ValueError("audio must be mono 16 kHz WAV and at most 31 seconds")
-        if not text.strip() or len(text) > 4096:
-            raise ValueError("text must contain 1 to 4096 characters")
+    def align_batch(
+        self, items: list[tuple[bytes, str]], request_id: str | None = None
+    ) -> list[list[dict]]:
+        if not 1 <= len(items) <= MAX_BATCH_ITEMS:
+            raise ValueError(f"batch must contain 1 to {MAX_BATCH_ITEMS} items")
+        sf = self._ensure_soundfile()
+        audios = []
+        texts = []
+        for audio_bytes, text in items:
+            audio, sample_rate = sf.read(io.BytesIO(audio_bytes), dtype="float32")
+            if sample_rate != 16000 or audio.ndim != 1 or not 0 < len(audio) <= 31 * 16000:
+                raise ValueError("audio must be mono 16 kHz WAV and at most 31 seconds")
+            if not text.strip() or len(text) > 4096:
+                raise ValueError("text must contain 1 to 4096 characters")
+            audios.append(audio)
+            texts.append(text)
         with self.lock:
-            if self.model is None:
-                torch.set_num_threads(int(os.environ.get("ALIGN_THREADS", "4")))
-                WORKER_LOG.info("model_load_started", "Model load started",
-                                model=MODEL_ID, request_id=request_id)
-                load_start = time.perf_counter()
-                processor = AutoProcessor.from_pretrained(MODEL_ID)
-                model = AutoModelForTokenClassification.from_pretrained(
-                    MODEL_ID, dtype=torch.float32, attn_implementation="sdpa"
-                ).eval()
-                self.processor, self.model = processor, model
-                WORKER_LOG.info(
-                    "model_load_completed",
-                    "Model load completed",
-                    model=MODEL_ID,
-                    device=str(model.device),
-                    load_ms=round((time.perf_counter() - load_start) * 1000, 1),
-                    request_id=request_id,
+            self._ensure_loaded(request_id)
+            if len(audios) == 1:
+                inputs, word_lists = self.processor.prepare_forced_aligner_inputs(
+                    audio=audios[0], transcript=texts[0], language="English"
                 )
-            inputs, word_lists = self.processor.prepare_forced_aligner_inputs(
-                audio=audio, transcript=text, language="English"
-            )
+            else:
+                inputs, word_lists = self.processor.prepare_forced_aligner_inputs(
+                    audio=audios, transcript=texts, language=["English"] * len(audios)
+                )
             inputs = inputs.to(self.model.device, self.model.dtype)
-            with torch.inference_mode():
+            with self._torch.inference_mode():
                 output = self.model(**inputs)
-            return self.processor.decode_forced_alignment(
+            decoded = self.processor.decode_forced_alignment(
                 logits=output.logits,
                 input_ids=inputs["input_ids"],
                 word_lists=word_lists,
                 timestamp_token_id=self.model.config.timestamp_token_id,
-            )[0]
+            )
+            if len(audios) == 1:
+                return [decoded[0]]
+            if len(decoded) != len(audios):
+                raise RuntimeError(f"expected {len(audios)} alignment results, got {len(decoded)}")
+            return list(decoded)
+
+    def align(self, audio_bytes: bytes, text: str, request_id: str | None = None) -> list[dict]:
+        return self.align_batch([(audio_bytes, text)], request_id)[0]
 
 
 _MODEL_ALIGNER = None
@@ -103,6 +146,14 @@ def align_clip(audio_bytes: bytes, text: str, request_id: str | None = None) -> 
         configure_logging()
         _MODEL_ALIGNER = ModelAligner()
     return _MODEL_ALIGNER.align(audio_bytes, text, request_id)
+
+
+def align_clips(items: list[tuple[bytes, str]], request_id: str | None = None) -> list[list[dict]]:
+    global _MODEL_ALIGNER
+    if _MODEL_ALIGNER is None:
+        configure_logging()
+        _MODEL_ALIGNER = ModelAligner()
+    return _MODEL_ALIGNER.align_batch(items, request_id)
 
 
 def _request_id(handler) -> str:
@@ -118,6 +169,8 @@ def _route(method, path) -> str:
         return "health"
     if method == "POST" and path == "/align":
         return "align"
+    if method == "POST" and path == "/align/batch":
+        return "align_batch"
     return "unknown"
 
 
@@ -164,7 +217,7 @@ class Aligner:
         self.last_used = None
         self.model_loaded = False
 
-    def align(self, audio_bytes: bytes, text: str, request_context: dict | None = None) -> list[dict]:
+    def _run(self, fn, args: tuple, request_context: dict | None = None):
         request_id = request_context.get("request_id") if request_context is not None else None
         queued_at = time.perf_counter()
         with self.lock:
@@ -178,7 +231,7 @@ class Aligner:
                 if self.pool is None:
                     WORKER_LOG.info("worker_started", "Model worker started")
                     self.pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn"))
-                result = self.pool.submit(align_clip, audio_bytes, text, request_id).result()
+                result = self.pool.submit(fn, *args, request_id).result()
                 self.model_loaded = True
                 return result
             except BrokenProcessPool:
@@ -192,6 +245,14 @@ class Aligner:
                     self.timer = threading.Timer(self.idle_seconds, self._expire)
                     self.timer.daemon = True
                     self.timer.start()
+
+    def align(self, audio_bytes: bytes, text: str, request_context: dict | None = None) -> list[dict]:
+        return self._run(align_clip, (audio_bytes, text), request_context)
+
+    def align_batch(
+        self, items: list[tuple[bytes, str]], request_context: dict | None = None
+    ) -> list[list[dict]]:
+        return self._run(align_clips, (items,), request_context)
 
     def _expire(self):
         with self.lock:
@@ -219,12 +280,15 @@ ALIGNER = Aligner()
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *args):
         """Suppress the default raw access log; structured events cover requests."""
 
     def send_error(self, code, message=None, explain=None):
         request_id = _request_id(self)
         self._pending_request_id = request_id
+        self.close_connection = True
         LOG.warn(
             "request_completed",
             "Request rejected",
@@ -254,9 +318,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Request-ID", request_id)
+            if getattr(self, "close_connection", False):
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
             level, outcome, reason = logging.WARNING, "client_disconnected", reason or "client_disconnected"
         if level is None:
             level, outcome = _terminal_level(status, context)
@@ -271,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         if reason is not None or context.get("reason") is not None:
             summary["reason"] = reason if reason is not None else context["reason"]
-        for key in ("audio_bytes", "text_chars", "word_count", "queue_ms", "worker_ms", "cold_start", "error_type"):
+        for key in ("item_count", "audio_bytes", "text_chars", "word_count", "queue_ms", "worker_ms", "cold_start", "error_type"):
             if key in context:
                 summary[key] = context[key]
         if context.get("exc_info"):
@@ -286,6 +353,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             LOG.info("request_completed", "Request completed", **summary)
 
+    def _parse_multipart(self, length: int) -> dict[str, bytes]:
+        content_type = self.headers.get("Content-Type", "")
+        if not content_type.startswith("multipart/form-data;"):
+            self.close_connection = True
+            raise ValueError("expected multipart/form-data")
+        envelope = (
+            f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode()
+            + self.rfile.read(length)
+        )
+        message = BytesParser(policy=policy.default).parsebytes(envelope)
+        return {
+            part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+            for part in message.iter_parts()
+        }
+
     def do_GET(self):
         context = {"request_id": _request_id(self), "start": time.perf_counter()}
         LOG.debug("request_started", "Request started", method="GET",
@@ -299,35 +381,61 @@ class Handler(BaseHTTPRequestHandler):
         context = {"request_id": _request_id(self), "start": time.perf_counter()}
         LOG.debug("request_started", "Request started", method="POST",
                   route=_route("POST", self.path), request_id=context["request_id"])
-        if self.path != "/align":
+        if self.path not in ("/align", "/align/batch"):
+            if self.headers.get("Content-Length", "0") != "0":
+                self.close_connection = True
             self.reply(404, {"error": "unknown endpoint"}, context=context, reason="not_found")
             return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= MAX_REQUEST_BYTES:
-                self.reply(413, {"error": "request must contain at most 4 MiB"}, context=context, reason="request_too_large")
-                return
-            content_type = self.headers.get("Content-Type", "")
-            if not content_type.startswith("multipart/form-data;"):
-                raise ValueError("expected multipart/form-data")
-            envelope = (
-                f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode()
-                + self.rfile.read(length)
-            )
-            message = BytesParser(policy=policy.default).parsebytes(envelope)
-            fields = {
-                part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
-                for part in message.iter_parts()
-            }
-            if fields.get("language", b"English") != b"English":
-                raise ValueError("only English speech alignment is supported")
-            audio = fields["file"]
-            text = fields["text"].decode("utf-8")
-            context["audio_bytes"] = len(audio)
-            context["text_chars"] = len(text)
-            words = ALIGNER.align(audio, text, context)
-            context["word_count"] = len(words)
-            self.reply(200, {"words": words}, context=context)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.close_connection = True
+                raise
+            if self.path == "/align":
+                if not 0 < length <= MAX_REQUEST_BYTES:
+                    self.close_connection = True
+                    self.reply(413, {"error": "request must contain at most 4 MiB"}, context=context, reason="request_too_large")
+                    return
+                fields = self._parse_multipart(length)
+                if fields.get("language", b"English") != b"English":
+                    raise ValueError("only English speech alignment is supported")
+                audio = fields["file"]
+                text = fields["text"].decode("utf-8")
+                context["audio_bytes"] = len(audio)
+                context["text_chars"] = len(text)
+                words = ALIGNER.align(audio, text, context)
+                context["word_count"] = len(words)
+                self.reply(200, {"words": words}, context=context)
+            else:
+                if not 0 < length <= MAX_BATCH_REQUEST_BYTES:
+                    self.close_connection = True
+                    self.reply(413, {"error": "request must contain at most 16 MiB"}, context=context, reason="request_too_large")
+                    return
+                fields = self._parse_multipart(length)
+                manifest = json.loads(fields["manifest"].decode("utf-8"))
+                if not isinstance(manifest, dict) or not isinstance(manifest.get("items"), list):
+                    raise ValueError("manifest must contain an items list")
+                manifest_items = manifest["items"]
+                if not 1 <= len(manifest_items) <= MAX_BATCH_ITEMS:
+                    raise ValueError(f"batch must contain 1 to {MAX_BATCH_ITEMS} items")
+                items: list[tuple[bytes, str]] = []
+                for index, item in enumerate(manifest_items):
+                    if not isinstance(item, dict):
+                        raise ValueError("each manifest item must be an object")
+                    if item.get("language", "English") != "English":
+                        raise ValueError("only English speech alignment is supported")
+                    text = item.get("text")
+                    if not isinstance(text, str) or not text.strip() or len(text) > 4096:
+                        raise ValueError("text must contain 1 to 4096 characters")
+                    audio = fields[f"file_{index}"]
+                    items.append((audio, text))
+                context["item_count"] = len(items)
+                context["audio_bytes"] = sum(len(audio) for audio, _ in items)
+                context["text_chars"] = sum(len(text) for _, text in items)
+                results = ALIGNER.align_batch(items, context)
+                context["word_count"] = sum(len(words) for words in results)
+                self.reply(200, {"results": [{"words": words} for words in results]}, context=context)
         except (ValueError, KeyError, UnicodeError) as error:
             self.reply(400, {"error": str(error)}, context=context, reason=_bad_input_reason(error))
         except BrokenProcessPool:
