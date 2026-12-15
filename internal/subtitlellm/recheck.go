@@ -10,9 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
+	"sync"
+
+	"go.uber.org/zap"
 
 	"github.com/fusionn/internal/config"
+	"github.com/fusionn/pkg/logger"
 )
 
 const (
@@ -248,27 +251,37 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 		return nil, audit, 0, 0
 	}
 
-	client := e.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
+	client := e.clientFor(cfg)
+
+	workers := max(cfg.Workers, 1)
+	size := max(1, min(semanticRecheckBatch, (len(candidates)+workers-1)/workers))
+
+	type recheckBatch struct {
+		candidates []int
+		view       struct {
+			Rechecks []recheckGroupView `json:"rechecks"`
+		}
+		byKey        map[string]int
+		enInfosByKey map[string][]recheckLineInfo
+		zhInfosByKey map[string][]recheckLineInfo
+		rechecks     map[int]SemanticRecheck
+		sent         int
+		cached       bool
+		skipped      bool
+		err          error
 	}
 
-	results := make([]SemanticRecheck, 0, len(candidates))
-	requests, hits := 0, 0
+	var batches []*recheckBatch
+	for start := 0; start < len(candidates); start += size {
+		end := min(start+size, len(candidates))
+		chunk := candidates[start:end]
 
-	for start := 0; start < len(candidates); start += semanticRecheckBatch {
-		if ctx.Err() != nil {
-			break
-		}
-		end := min(start+semanticRecheckBatch, len(candidates))
-		batch := candidates[start:end]
+		byKey := make(map[string]int, len(chunk))
+		enInfosByKey := make(map[string][]recheckLineInfo, len(chunk))
+		zhInfosByKey := make(map[string][]recheckLineInfo, len(chunk))
+		items := make([]recheckGroupView, 0, len(chunk))
 
-		byKey := make(map[string]int, len(batch))
-		enInfosByKey := make(map[string][]recheckLineInfo, len(batch))
-		zhInfosByKey := make(map[string][]recheckLineInfo, len(batch))
-		var items []recheckGroupView
-
-		for _, groupIdx := range batch {
+		for _, groupIdx := range chunk {
 			g := groups[groupIdx]
 			key := recheckGroupKey(g.ENIDs, g.ZHIDs)
 			byKey[key] = groupIdx
@@ -290,23 +303,59 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 			})
 		}
 
-		view := struct {
-			Rechecks []recheckGroupView `json:"rechecks"`
-		}{Rechecks: items}
+		b := &recheckBatch{
+			candidates:   chunk,
+			byKey:        byKey,
+			enInfosByKey: enInfosByKey,
+			zhInfosByKey: zhInfosByKey,
+		}
+		b.view.Rechecks = items
+		batches = append(batches, b)
+	}
 
-		audit.Requested += len(batch)
-		rechecks, sent, cached, err := e.sendSemanticRecheckRequest(ctx, client, bundle, view, byKey, enInfosByKey, zhInfosByKey, cfg, cacheDir)
-		requests += sent
-		if cached {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, workers)
+	for _, b := range batches {
+		wg.Add(1)
+		go func(b *recheckBatch) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			// A panic leaves this batch uncertain, as a failed request does,
+			// instead of ending the process.
+			defer func() {
+				if r := recover(); r != nil {
+					b.err = logger.Recovered(r)
+					logger.Component("llm_alignment").Warn(ctx, "panic_recovered", "Semantic recheck batch failed with a panic",
+						zap.Int("groups", len(b.candidates)), zap.Error(b.err), logger.PanicStack(b.err))
+				}
+			}()
+			if ctx.Err() != nil {
+				b.skipped = true
+				return
+			}
+			b.rechecks, b.sent, b.cached, b.err = e.sendSemanticRecheckRequest(ctx, client, bundle, b.view, b.byKey, b.enInfosByKey, b.zhInfosByKey, cfg, cacheDir)
+		}(b)
+	}
+	wg.Wait()
+
+	results := make([]SemanticRecheck, 0, len(candidates))
+	requests, hits := 0, 0
+	for _, b := range batches {
+		if b.skipped {
+			continue
+		}
+		audit.Requested += len(b.candidates)
+		requests += b.sent
+		if b.cached {
 			hits++
 		}
-		if err != nil {
-			audit.Failures = append(audit.Failures, redactError(err.Error(), resolveAPIKey(cfg)))
+		if b.err != nil {
+			audit.Failures = append(audit.Failures, redactError(b.err.Error(), resolveAPIKey(cfg)))
 		}
-
-		for _, groupIdx := range batch {
+		for _, groupIdx := range b.candidates {
 			g := groups[groupIdx]
-			r, ok := rechecks[groupIdx]
+			r, ok := b.rechecks[groupIdx]
 			if !ok || len(r.Relations) == 0 {
 				results = append(results, SemanticRecheck{
 					ENIDs:     g.ENIDs,

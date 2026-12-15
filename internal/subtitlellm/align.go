@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/fusionn/internal/config"
 	"github.com/fusionn/pkg/logger"
 )
@@ -55,12 +57,39 @@ const (
 // Engine runs ID-only alignment against an OpenAI-compatible endpoint.
 // Create one with NewEngine.
 type Engine struct {
-	httpClient *http.Client
+	httpClient    *http.Client
+	transportOnce sync.Once
+	transport     *http.Transport
 }
 
 // NewEngine returns an alignment engine using the default HTTP transport.
 func NewEngine() *Engine {
 	return &Engine{}
+}
+
+// clientFor returns the engine's test override client when configured, or an
+// HTTP client backed by a shared keep-alive transport with the request timeout.
+func (e *Engine) clientFor(cfg config.LLMConfig) *http.Client {
+	if e.httpClient != nil {
+		return e.httpClient
+	}
+	e.transportOnce.Do(func() {
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+			tr := base.Clone()
+			tr.MaxIdleConns = 128
+			tr.MaxIdleConnsPerHost = max(cfg.Workers*2, 16)
+			e.transport = tr
+		} else {
+			e.transport = &http.Transport{
+				MaxIdleConns:        128,
+				MaxIdleConnsPerHost: max(cfg.Workers*2, 16),
+			}
+		}
+	})
+	return &http.Client{
+		Transport: e.transport,
+		Timeout:   time.Duration(cfg.TimeoutSeconds) * time.Second,
+	}
 }
 
 type window struct {
@@ -312,17 +341,36 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	audit.Restored = reconcileAudit.Restored
 	groups, audit.TimingPaired = pairRestoredByTiming(bundle, groups)
 	audit.Pairing = pairingStats(bundle, groups)
-	splitChecks, splitAudit, splitRequests, splitHits := e.checkSplits(ctx, bundle, groups, cfg, cacheDir)
-	audit.SplitChecks = splitAudit
-	httpAttempts += splitRequests
-	audit.CacheHits += splitHits
 
-	// Semantic rechecks resolve ambiguous multi-speaker and lyric groups with
-	// model-provided line relations, keeping lyrics separate from spoken lines.
-	semanticRechecks, recheckAudit, recheckRequests, recheckHits := e.recheckAmbiguousGroups(ctx, bundle, groups, cfg, cacheDir)
-	audit.SemanticRechecks = recheckAudit
-	httpAttempts += recheckRequests
-	audit.CacheHits += recheckHits
+	// Run semantic rechecks concurrently with split checks + screen plans:
+	// the two branches only read bundle/groups and produce disjoint outputs.
+	var (
+		semanticRechecks []SemanticRecheck
+		recheckAudit     *SemanticRecheckAudit
+		recheckRequests  int
+		recheckHits      int
+		postWG           sync.WaitGroup
+	)
+	postWG.Add(1)
+	go func() {
+		defer postWG.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				panicErr := logger.Recovered(r)
+				logger.Component("llm_alignment").Warn(ctx, "panic_recovered", "Semantic recheck failed with a panic",
+					zap.Error(panicErr), logger.PanicStack(panicErr))
+				if recheckAudit == nil {
+					recheckAudit = &SemanticRecheckAudit{}
+				}
+				recheckAudit.Failures = append(recheckAudit.Failures, redactError(panicErr.Error(), resolveAPIKey(cfg)))
+			}
+		}()
+		// Semantic rechecks resolve ambiguous multi-speaker and lyric groups with
+		// model-provided line relations, keeping lyrics separate from spoken lines.
+		semanticRechecks, recheckAudit, recheckRequests, recheckHits = e.recheckAmbiguousGroups(ctx, bundle, groups, cfg, cacheDir)
+	}()
+
+	splitChecks, splitAudit, splitRequests, splitHits := e.checkSplits(ctx, bundle, groups, cfg, cacheDir)
 
 	// Screen plans re-segment the groups the deterministic rules cannot show as
 	// one Chinese line and one English line. A failed request leaves those groups
@@ -330,7 +378,14 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	// Their requests and cache hits stay in the screen_plans record, so the
 	// window counters keep counting window requests only.
 	screenPlans, planAudit := e.requestScreenPlans(ctx, bundle, groups, cfg, cacheDir, splitChecks)
+
+	postWG.Wait()
+
+	audit.SplitChecks = splitAudit
 	audit.ScreenPlans = planAudit
+	audit.SemanticRechecks = recheckAudit
+	httpAttempts += splitRequests + recheckRequests
+	audit.CacheHits += splitHits + recheckHits
 
 	mapping := Mapping{
 		Version:           Version,
@@ -546,10 +601,7 @@ func (e *Engine) fetchAll(ctx context.Context, bundle Bundle, windows []window, 
 	}
 	close(jobs)
 
-	client := e.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
-	}
+	client := e.clientFor(cfg)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

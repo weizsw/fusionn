@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"go.uber.org/zap"
@@ -171,10 +170,7 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 		audit.Rejected = nil
 		return nil, audit
 	}
-	client := e.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
-	}
+	client := e.clientFor(cfg)
 	workers := max(cfg.Workers, 1)
 	type batch struct {
 		groups []int

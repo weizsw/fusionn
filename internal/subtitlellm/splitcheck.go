@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -101,10 +100,7 @@ func collectSplitChecks(bundle Bundle, groups []Group, cfg config.LLMConfig, kno
 // fatal: an unanswered question keeps the Chinese text whole.
 func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group, cfg config.LLMConfig, cacheDir string) ([]SplitCheck, *SplitCheckAudit, int, int) {
 	audit := &SplitCheckAudit{}
-	client := e.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
-	}
+	client := e.clientFor(cfg)
 	var known []SplitCheck
 	asked := map[string]bool{}
 	requests, hits := 0, 0

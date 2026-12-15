@@ -1363,3 +1363,156 @@ func TestAlignNonPermissionCacheIOErrorIsHardError(t *testing.T) {
 		t.Fatal("expected hard error on cache ENOTDIR, got nil")
 	}
 }
+
+func TestAlignClientForReusesSharedTransport(t *testing.T) {
+	engine := NewEngine()
+	cfg1 := testConfig(t, "http://127.0.0.1:1/v1")
+	cfg1.Workers = 4
+	cfg1.TimeoutSeconds = 10
+
+	c1 := engine.clientFor(cfg1)
+	cfg2 := cfg1
+	cfg2.TimeoutSeconds = 25
+	c2 := engine.clientFor(cfg2)
+
+	if c1.Transport == nil || c1.Transport != c2.Transport {
+		t.Fatalf("expected shared transport across calls, got %p vs %p", c1.Transport, c2.Transport)
+	}
+	tr, ok := c1.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", c1.Transport)
+	}
+	if tr.MaxIdleConns != 128 || tr.MaxIdleConnsPerHost != 16 {
+		t.Fatalf("unexpected transport pool config: MaxIdleConns=%d MaxIdleConnsPerHost=%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
+	}
+	if c1.Timeout != 10*time.Second || c2.Timeout != 25*time.Second {
+		t.Fatalf("unexpected timeouts: %v vs %v", c1.Timeout, c2.Timeout)
+	}
+
+	// Custom httpClient override takes precedence.
+	custom := &http.Client{Timeout: 3 * time.Second}
+	overrideEngine := &Engine{httpClient: custom}
+	if got := overrideEngine.clientFor(cfg1); got != custom {
+		t.Fatalf("expected httpClient override to be returned unchanged")
+	}
+}
+
+func TestAlignPostWindowPhasesOverlapInFlight(t *testing.T) {
+	en := []Cue{
+		{ID: 1, Start: 1000, End: 3000, OriginalStart: 1000, OriginalEnd: 3000, Raw: "London has one of the most", Plain: "London has one of the most", Display: "London has one of the most", Style: "Default", Alignment: 2},
+		{ID: 2, Start: 3000, End: 5000, OriginalStart: 3000, OriginalEnd: 5000, Raw: "sophisticated surveillance systems.", Plain: "sophisticated surveillance systems.", Display: "sophisticated surveillance systems.", Style: "Default", Alignment: 2},
+		{ID: 3, Start: 6000, End: 8000, OriginalStart: 6000, OriginalEnd: 8000, Raw: "- ♪ Song line ♪\n- Spoken line", Plain: "- ♪ Song line ♪\n- Spoken line", Display: "- ♪ Song line ♪\n- Spoken line", MultiSpeaker: true, Style: "Default", Alignment: 2},
+	}
+	zh := []Cue{
+		{ID: 1, Start: 1000, End: 5000, OriginalStart: 1000, OriginalEnd: 5000, Raw: "伦敦拥有世界上\n最复杂的监控系统之一", Plain: "伦敦拥有世界上\n最复杂的监控系统之一", Display: "伦敦拥有世界上最复杂的监控系统之一", Style: "Default", Alignment: 2},
+		{ID: 2, Start: 6000, End: 8000, OriginalStart: 6000, OriginalEnd: 8000, Raw: "歌曲译文", Plain: "歌曲译文", Display: "歌曲译文", Style: "Default", Alignment: 2},
+	}
+	bundle := testBundle(t, en, zh)
+
+	var (
+		mu              sync.Mutex
+		splitInFlight   bool
+		recheckInFlight bool
+		overlapped      bool
+		overlapCh       = make(chan struct{})
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload requestPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode payload: %v", err)
+			return
+		}
+		sysPrompt := payload.Messages[0].Content
+		var content string
+
+		switch sysPrompt {
+		case prompt:
+			content = `{"alignments":[{"en_ids":[1,2],"zh_ids":[1],"layer":"bottom","kind":"dialogue"},{"en_ids":[3],"zh_ids":[2],"layer":"bottom","kind":"dialogue"}]}`
+		case splitCheckPrompt:
+			mu.Lock()
+			splitInFlight = true
+			if recheckInFlight && !overlapped {
+				overlapped = true
+				close(overlapCh)
+			}
+			mu.Unlock()
+			select {
+			case <-overlapCh:
+			case <-time.After(2 * time.Second):
+			case <-r.Context().Done():
+			}
+			mu.Lock()
+			splitInFlight = false
+			mu.Unlock()
+			content = `{"items":[{"id":0,"same":true}]}`
+		case semanticRecheckPrompt:
+			mu.Lock()
+			recheckInFlight = true
+			if splitInFlight && !overlapped {
+				overlapped = true
+				close(overlapCh)
+			}
+			mu.Unlock()
+			select {
+			case <-overlapCh:
+			case <-time.After(2 * time.Second):
+			case <-r.Context().Done():
+			}
+			mu.Lock()
+			recheckInFlight = false
+			mu.Unlock()
+			content = `{"rechecks":[{"group":"en=3;zh=2","relations":[{"en":["e0"],"zh":["z0"]},{"en":["e1"],"zh":[]}]}]}`
+		case screenPlanPrompt:
+			content = `{"plans":[]}`
+		default:
+			t.Errorf("unexpected system prompt: %q", sysPrompt)
+			http.Error(w, "unexpected prompt", http.StatusBadRequest)
+			return
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "test-model",
+			"choices": []any{
+				map[string]any{"finish_reason": "stop", "message": map[string]any{"content": content}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	cfg := testConfig(t, server.URL+"/v1")
+	cfg.EnChars = 40
+	cfg.ZhChars = 20
+	cfg.EnGapMS = 400
+	cfg.ZhGapMS = 500
+	cfg.SpanMS = 5500
+	cfg.FillGapMS = 500
+	cfg.Workers = 2
+	cfg.Retries = 0
+
+	mapping, audit, err := NewEngine().Align(context.Background(), bundle, cfg)
+	if err != nil {
+		t.Fatalf("Align() error = %v", err)
+	}
+	mu.Lock()
+	didOverlap := overlapped
+	mu.Unlock()
+	if !didOverlap {
+		t.Fatal("expected checkSplits and recheckAmbiguousGroups to overlap in-flight during Align")
+	}
+	if len(mapping.SplitChecks) != 1 || !mapping.SplitChecks[0].Same {
+		t.Fatalf("SplitChecks = %+v, want 1 confirmed split check", mapping.SplitChecks)
+	}
+	if len(mapping.SemanticRechecks) != 1 || mapping.SemanticRechecks[0].Uncertain {
+		t.Fatalf("SemanticRechecks = %+v, want 1 applied semantic recheck", mapping.SemanticRechecks)
+	}
+	if audit.SplitChecks == nil || audit.SplitChecks.Confirmed != 1 {
+		t.Fatalf("audit.SplitChecks = %+v, want Confirmed=1", audit.SplitChecks)
+	}
+	if audit.SemanticRechecks == nil || audit.SemanticRechecks.Applied != 1 {
+		t.Fatalf("audit.SemanticRechecks = %+v, want Applied=1", audit.SemanticRechecks)
+	}
+	if audit.HTTPAttempts != 3 {
+		t.Fatalf("audit.HTTPAttempts = %d, want 3 (1 window + 1 split check + 1 semantic recheck)", audit.HTTPAttempts)
+	}
+}

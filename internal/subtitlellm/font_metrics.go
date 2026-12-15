@@ -127,6 +127,23 @@ func findFont(fontName string, bold bool, fontsDir string) *sfnt.Font {
 		)
 	}
 
+	likely, rest := collectFontFiles(dirs, normalized)
+	for _, group := range [][]string{likely, rest} {
+		for _, path := range group {
+			if parsed := matchFontFile(path, normalized, bold); parsed != nil {
+				fontCache[cacheKey] = parsed
+				return parsed
+			}
+		}
+	}
+
+	fontNotFound[cacheKey] = true
+	return nil
+}
+
+// collectFontFiles walks dirs (metadata only) and partitions font files into
+// filename-hinted candidates first, followed by the remaining files in walk order.
+func collectFontFiles(dirs []string, normalized string) (likely, rest []string) {
 	for _, dir := range dirs {
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			continue
@@ -142,35 +159,41 @@ func findFont(fontName string, bold bool, fontsDir string) *sfnt.Font {
 			if ext != ".ttf" && ext != ".otf" && ext != ".ttc" {
 				return nil
 			}
-			data, readErr := os.ReadFile(path)
-			if readErr == nil {
-				if ext == ".ttc" {
-					coll, parseErr := sfnt.ParseCollection(data)
-					if parseErr == nil {
-						for i := 0; i < coll.NumFonts(); i++ {
-							parsed, fontErr := coll.Font(i)
-							if fontErr == nil && fontMatches(parsed, normalized, bold) {
-								fontCache[cacheKey] = parsed
-								return fs.SkipAll
-							}
-						}
-					}
-				} else {
-					parsed, parseErr := sfnt.Parse(data)
-					if parseErr == nil && fontMatches(parsed, normalized, bold) {
-						fontCache[cacheKey] = parsed
-						return fs.SkipAll
-					}
-				}
+			base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+			normBase := normalizeFontName(base)
+			if normBase != "" && (strings.Contains(normBase, normalized) || strings.Contains(normalized, normBase)) {
+				likely = append(likely, path)
+			} else {
+				rest = append(rest, path)
 			}
 			return nil
 		})
-		if fontCache[cacheKey] != nil {
-			return fontCache[cacheKey]
-		}
 	}
+	return likely, rest
+}
 
-	fontNotFound[cacheKey] = true
+func matchFontFile(path, normalized string, bold bool) *sfnt.Font {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	if strings.ToLower(filepath.Ext(path)) == ".ttc" {
+		coll, err := sfnt.ParseCollection(data)
+		if err != nil {
+			return nil
+		}
+		for i := 0; i < coll.NumFonts(); i++ {
+			parsed, err := coll.Font(i)
+			if err == nil && fontMatches(parsed, normalized, bold) {
+				return parsed
+			}
+		}
+		return nil
+	}
+	parsed, err := sfnt.Parse(data)
+	if err == nil && fontMatches(parsed, normalized, bold) {
+		return parsed
+	}
 	return nil
 }
 

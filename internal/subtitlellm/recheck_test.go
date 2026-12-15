@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/fusionn/internal/config"
+	"github.com/fusionn/pkg/logger"
 )
 
 // makeTestBundle builds a valid Bundle with fingerprint.
@@ -1249,4 +1252,152 @@ func TestSemanticRecheck_SingleCueSpeakerBreak_UncertainFallback(t *testing.T) {
 	if len(dialogues) != 1 || !strings.Contains(dialogues[0].text, `Are we there?\N- Soon.`) {
 		t.Fatalf("uncertain English speaker break lost: %+v", dialogues)
 	}
+}
+
+func TestSemanticRecheck_ParallelBatchesDeterministicOrder(t *testing.T) {
+	en := []Cue{
+		{ID: 1, Start: 1000, End: 3000, Plain: "- ♪ Song 1 ♪\n- Spoken 1", Display: "- ♪ Song 1 ♪\n- Spoken 1", MultiSpeaker: true},
+		{ID: 2, Start: 4000, End: 6000, Plain: "- ♪ Song 2 ♪\n- Spoken 2", Display: "- ♪ Song 2 ♪\n- Spoken 2", MultiSpeaker: true},
+		{ID: 3, Start: 7000, End: 9000, Plain: "- ♪ Song 3 ♪\n- Spoken 3", Display: "- ♪ Song 3 ♪\n- Spoken 3", MultiSpeaker: true},
+		{ID: 4, Start: 10000, End: 12000, Plain: "- ♪ Song 4 ♪\n- Spoken 4", Display: "- ♪ Song 4 ♪\n- Spoken 4", MultiSpeaker: true},
+	}
+	zh := []Cue{
+		{ID: 1, Start: 1000, End: 3000, Plain: "歌曲译文1", Display: "歌曲译文1"},
+		{ID: 2, Start: 4000, End: 6000, Plain: "歌曲译文2", Display: "歌曲译文2"},
+		{ID: 3, Start: 7000, End: 9000, Plain: "歌曲译文3", Display: "歌曲译文3"},
+		{ID: 4, Start: 10000, End: 12000, Plain: "歌曲译文4", Display: "歌曲译文4"},
+	}
+	bundle := makeTestBundle(t, en, zh)
+	groups := []Group{
+		{ENIDs: []int{1}, ZHIDs: []int{1}, Layer: LayerBottom, Origin: OriginModel, Kind: KindDialogue},
+		{ENIDs: []int{2}, ZHIDs: []int{2}, Layer: LayerBottom, Origin: OriginModel, Kind: KindDialogue},
+		{ENIDs: []int{3}, ZHIDs: []int{3}, Layer: LayerBottom, Origin: OriginModel, Kind: KindDialogue},
+		{ENIDs: []int{4}, ZHIDs: []int{4}, Layer: LayerBottom, Origin: OriginModel, Kind: KindDialogue},
+	}
+
+	var (
+		mu           sync.Mutex
+		inFlight     int
+		maxInFlight  int
+		bothInFlight = make(chan struct{})
+		barrierDone  bool
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload requestPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode payload: %v", err)
+			return
+		}
+		var view struct {
+			Rechecks []recheckGroupView `json:"rechecks"`
+		}
+		if err := json.Unmarshal([]byte(payload.Messages[1].Content), &view); err != nil {
+			t.Errorf("decode recheck view: %v", err)
+			return
+		}
+
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		if inFlight >= 2 && !barrierDone {
+			barrierDone = true
+			close(bothInFlight)
+		}
+		mu.Unlock()
+
+		select {
+		case <-bothInFlight:
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+
+		// Delay the first batch slightly so batch 2 finishes before batch 1,
+		// verifying deterministic output order regardless of completion order.
+		if len(view.Rechecks) > 0 && view.Rechecks[0].Group == "en=1;zh=1" {
+			time.Sleep(25 * time.Millisecond)
+		}
+
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+
+		respItems := make([]map[string]any, 0, len(view.Rechecks))
+		for _, item := range view.Rechecks {
+			respItems = append(respItems, map[string]any{
+				"group": item.Group,
+				"relations": []map[string]any{
+					{"en": []string{"e0"}, "zh": []string{"z0"}},
+					{"en": []string{"e1"}, "zh": []string{}},
+				},
+			})
+		}
+		content, _ := json.Marshal(map[string]any{"rechecks": respItems})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "mock",
+			"choices": []any{
+				map[string]any{"finish_reason": "stop", "message": map[string]any{"content": string(content)}},
+			},
+		})
+	}))
+	defer server.Close()
+
+	cfg := testLLMConfig()
+	cfg.BaseURL = server.URL
+	cfg.Model = "mock"
+	cfg.ResponseFormat = config.ResponseFormatJSONObject
+	cfg.TimeoutSeconds = 5
+	cfg.Workers = 2
+	cfg.Retries = 0
+
+	rechecks, audit, requests, hits := NewEngine().recheckAmbiguousGroups(context.Background(), bundle, groups, cfg, t.TempDir())
+	if maxInFlight < 2 {
+		t.Fatalf("expected concurrent recheck batches (maxInFlight >= 2), got %d", maxInFlight)
+	}
+	if requests != 2 || hits != 0 {
+		t.Fatalf("want requests=2 hits=0, got requests=%d hits=%d", requests, hits)
+	}
+	if audit.Candidates != 4 || audit.Requested != 4 || audit.Applied != 4 || len(audit.Failures) != 0 {
+		t.Fatalf("unexpected audit: %+v", audit)
+	}
+	if len(rechecks) != 4 {
+		t.Fatalf("expected 4 rechecks, got %d", len(rechecks))
+	}
+	for i, r := range rechecks {
+		wantID := i + 1
+		if r.Uncertain || len(r.ENIDs) != 1 || r.ENIDs[0] != wantID || len(r.ZHIDs) != 1 || r.ZHIDs[0] != wantID {
+			t.Fatalf("rechecks[%d] = %+v, want ENIDs=[%d] ZHIDs=[%d] Uncertain=false", i, r, wantID, wantID)
+		}
+	}
+}
+
+func TestSemanticRecheck_RecoversBatchPanic(t *testing.T) {
+	buf := capturePanicLogs(t)
+	en := []Cue{
+		{ID: 1, Start: 1000, End: 3000, Plain: "- ♪ Song line ♪\n- Spoken line", Display: "- ♪ Song line ♪\n- Spoken line", MultiSpeaker: true},
+	}
+	zh := []Cue{
+		{ID: 1, Start: 1000, End: 3000, Plain: "歌曲译文", Display: "歌曲译文"},
+	}
+	bundle := makeTestBundle(t, en, zh)
+	groups := []Group{{ENIDs: []int{1}, ZHIDs: []int{1}, Layer: LayerBottom, Origin: OriginModel, Kind: KindDialogue}}
+
+	cfg := testLLMConfig()
+	cfg.BaseURL = "http://alignment.invalid/v1"
+	cfg.Model = "mock"
+	cfg.ResponseFormat = config.ResponseFormatJSONObject
+	cfg.TimeoutSeconds = 5
+	cfg.Workers = 2
+
+	engine := &Engine{httpClient: &http.Client{Transport: panicTransport{}}}
+	rechecks, audit, _, _ := engine.recheckAmbiguousGroups(logger.WithJobID(context.Background(), "j1"), bundle, groups, cfg, t.TempDir())
+	if len(rechecks) != 1 || !rechecks[0].Uncertain {
+		t.Fatalf("rechecks = %+v, want 1 uncertain recheck on panic", rechecks)
+	}
+	if len(audit.Failures) != 1 || !strings.Contains(audit.Failures[0], "panic: window bug") {
+		t.Fatalf("audit = %+v, want panic failure", audit)
+	}
+	requirePanicLine(t, buf.String())
 }
