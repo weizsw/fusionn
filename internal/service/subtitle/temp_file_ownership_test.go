@@ -41,10 +41,10 @@ func mergeFailureDir(videoPath string) string {
 	return filepath.Join(filepath.Dir(videoPath), ".fusionn-merge-failure")
 }
 
-// A failed merge removes what this job owns: its temp merge directory, and the
-// input subtitle files only when fusionn created them. A Bazarr-downloaded
-// Chinese subtitle and the paths of a translation callback stay, because the
-// caller owns them.
+// A failed merge keeps the inputs that are expensive to get again - the
+// Bazarr-downloaded Chinese file and the translated files from a callback - so
+// a retry can reuse them. Extracted tracks and the merge directory are cheap to
+// regenerate and are removed. The success path removes all inputs.
 func TestFailedMergeRemovesOnlyOwnedFiles(t *testing.T) {
 	tests := []struct {
 		name        string

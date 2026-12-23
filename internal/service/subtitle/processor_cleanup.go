@@ -73,12 +73,13 @@ func (p *CleanupProcessor) Process(ctx context.Context, pctx *ProcessingContext)
 	return nil
 }
 
-// cleanupFailedMerge removes the files a failed or panicking merge stage owns:
-// always its temporary merge directory, and the input subtitle files only when
-// fusionn created them for this job. A Bazarr-downloaded Chinese subtitle is
-// kept, and a translation callback job removes no input file at all because
-// those paths come from the HTTP payload and belong to the caller. Removal
-// failures are a WARN and never change the job error.
+// cleanupFailedMerge cleans up after a failed or panicking merge stage. A
+// failed merge keeps the inputs that are expensive to get again - the
+// Bazarr-downloaded Chinese file and the translated files from a callback - so
+// a retry can reuse them. Extracted tracks and the merge directory are cheap to
+// regenerate and are removed. The success path removes all inputs in the
+// cleanup processor. Removal failures are a WARN and never change the job
+// error.
 func cleanupFailedMerge(ctx context.Context, pctx *ProcessingContext) {
 	log := logger.Component("cleanup")
 
