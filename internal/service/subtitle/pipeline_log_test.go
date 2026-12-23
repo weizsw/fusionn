@@ -84,7 +84,7 @@ func TestPipelineFailureNamesTheStep(t *testing.T) {
 func TestProcessorNamesAreSnakeCase(t *testing.T) {
 	names := []string{
 		ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameMerger,
-		ProcessorNameStyle, ProcessorNameFontEmbedding, ProcessorNameOutput, ProcessorNameNotification,
+		ProcessorNameFontEmbedding, ProcessorNameOutput, ProcessorNameNotification,
 		ProcessorNameCleanup, ProcessorNameTranslationQueue, ProcessorNameBazarrSearch, ProcessorNameDualLanguage,
 	}
 	snake := regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)

@@ -21,7 +21,6 @@ const (
 	ProcessorNameAnalyzer         = "analyzer"
 	ProcessorNameExtractor        = "extractor"
 	ProcessorNameMerger           = "merger"
-	ProcessorNameStyle            = "style"
 	ProcessorNameFontEmbedding    = "font_embedding"
 	ProcessorNameOutput           = "output"
 	ProcessorNameNotification     = "notification"
@@ -67,8 +66,6 @@ type ProcessingContext struct {
 	ChineseSubSource  string // Where the Chinese subtitle came from: "extracted", "bazarr", "translated"
 	ConversionApplied bool   // OpenCC conversion actually replaced the Chinese text
 
-	// Metadata for notifications/logging
-	Metadata map[string]interface{}
 }
 
 // MediaParams holds the parameters for processing a media file.
@@ -163,12 +160,11 @@ func (p *Pipeline) GetProcessors() []Processor {
 // 1. AnalyzerProcessor - Detect subtitle tracks
 // 2. ExtractorProcessor - Extract subtitles to SRT files
 // 3. MergerProcessor - Merge English + Chinese
-// 4. StyleProcessor - Modify ASS styles (FUTURE)
 // 6. TimingProcessor - Adjust subtitle timing (FUTURE)
 // 7. FilterProcessor - Remove ads/credits (FUTURE)
 // 8. OutputProcessor - Copy to final destination
 // 9. NotificationProcessor - Send Apprise notification
-// 10. CleanupProcessor - Remove temporary files
-// 11. TranslationQueueProcessor - Queue for translation if Chinese missing
+// 9. CleanupProcessor - Remove temporary files
+// 10. TranslationQueueProcessor - Queue for translation if Chinese missing
 //
 // Each processor can be enabled/disabled via configuration and can have its own settings.

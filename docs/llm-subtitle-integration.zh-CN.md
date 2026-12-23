@@ -46,12 +46,12 @@ subtitle:
 
 ## 正常生产流程
 
-`NewService → MergerProcessor → StyleProcessor → FontEmbedding → Output → Cleanup` 接入现有合并队列。
+`DualLanguageProcessor → MergerProcessor → FontEmbedding → Output → Cleanup` 接入现有合并队列；已经双语的轨道由 DualLanguageProcessor 生成 ASS 并直接应用 `ass_style`，LLM 渲染器自行完成样式。
 
 1. 分析并提取：LLM 模式用媒体目录中的唯一临时文件，不覆盖同名 sidecar；原生 ASS/SSA 用 copy 保留 an/pos/style，文本轨输出 SRT。失败清理自己创建的临时文件。没有新增 OCR、alass 或 ffsubsync 依赖。
 2. 如既有流程要求繁转简且 OpenCC 启用，在私有副本上转换，再构建不可变源库。转换后的文本参与缓存指纹；导入未转换文本的映射会被拒绝，不能混用。停用 OpenCC 时保留原文并记录。
 3. Go 解析 raw/plain/display、精确毫秒时间、原生顶部/位置和换行变换记录；模型只返回 ID 组与 layer。严格校验后从本地源库回填文字。
-4. 先按已有字符、间隔和跨度条件生成分组事件，再对仍超限的源片段规划时间拆分。需要新增英文句内切点时获取词级时间，不合格则按比例回退；中文优先复用已有切点。最后按英文外框和实际分片计算统一样式、位置与画布。LLM 输出带 `fusionn-llm-styled` 标记，后续 StyleProcessor 不做第二次覆盖。
+4. 先按已有字符、间隔和跨度条件生成分组事件，再对仍超限的源片段规划时间拆分。需要新增英文句内切点时获取词级时间，不合格则按比例回退；中文优先复用已有切点。最后按英文外框和实际分片计算统一样式、位置与画布。LLM 输出带 `fusionn-llm-styled` 标记，合并阶段不再有单独的样式步骤。
 5. 输出沿用 `.zh-CN.ass` 路径规则，增加源字幕/视频路径相同的保护；清理只处理本次记录的临时路径，持久缓存不会被清理。
 
 请求/超时/取消沿用队列错误处理。任意窗口在有限重试后失败则合并返回错误，不把补回得到的部分字幕伪装为语义成功；取消传播至 HTTP、ffprobe、ffmpeg/OpenCC。局部坏组会隔离；缺失的普通对白按时间重叠配对（`origin: timing`），其余按原时间单边补回，并保留可观察的拒绝/冲突/补回/时间配对计数。远端错误只显示状态码和可操作的参数提示，不回显响应正文或密钥。
@@ -170,7 +170,7 @@ Go 优先选择带英文语言标签的音轨，否则使用第一个音轨；�
 margin' = round((margin × C / PlayResY - (C-H)/2) / (H/PlayResY))
 ```
 
-只在宽片应用，普通 16:9、4:3 保持配置值；未知尺寸安全 fallback。LLM 的显式坐标、整组锚点与行高同步换算，底部字幕可进入播放器新增的黑边，顶部层采用同一参考画布边距；原生 pos 保留其帧内相对位置。已有双语字幕由 StyleProcessor 保留所有未知样式，定义 Default/Default_1/Eng/TopDefault/TopEng 共享样式，并把旧 PlayRes 的 pos/move 坐标换算到新画布，不直接丢掉原头和样式。
+只在宽片应用，普通 16:9、4:3 保持配置值；未知尺寸安全 fallback。LLM 的显式坐标、整组锚点与行高同步换算，底部字幕可进入播放器新增的黑边，顶部层采用同一参考画布边距；原生 pos 保留其帧内相对位置。已有双语字幕由 DualLanguageProcessor 直接应用样式并保留所有未知样式，定义 Default/Default_1/Eng/TopDefault/TopEng 共享样式，并把旧 PlayRes 的 pos/move 坐标换算到新画布，不直接丢掉原头和样式。
 
 | 编码尺寸 | 字号缩放 | 默认边距 32 换算 |
 | --- | ---: | ---: |

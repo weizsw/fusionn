@@ -157,9 +157,6 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 		back.ProbeOutput.Streams[1].Index != 1 || back.ProbeOutput.Streams[1].ChannelLayout != "5.1(side)" {
 		t.Errorf("round-tripped audio stream = %+v", back.ProbeOutput.Streams)
 	}
-	if back.Metadata == nil {
-		t.Error("merge-stage context has no metadata map")
-	}
 }
 
 // The translation callback has no analyze context and keeps building its job

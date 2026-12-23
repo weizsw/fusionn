@@ -43,9 +43,6 @@ func TestLLMMergerTranslatedSkipsModel(t *testing.T) {
 			t.Fatalf("output missing %q", want)
 		}
 	}
-	if pctx.Metadata[subtitlellm.MetadataLLMStyled] != true {
-		t.Fatalf("unexpected metadata: %+v", pctx.Metadata)
-	}
 	audit := llmAudit(t, llm.CacheDir)
 	if audit.Provenance == nil || audit.Provenance.Source != "translation" || audit.HTTPAttempts != 0 {
 		t.Fatalf("unexpected audit: %+v", audit)

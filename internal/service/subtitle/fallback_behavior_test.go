@@ -79,7 +79,6 @@ func TestFallbackBehavior_LLM503FallbackToNativeASS(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 
 	err := processor.Process(context.Background(), pctx)
@@ -181,7 +180,7 @@ func TestFallbackBehavior_NegativeCasesPreserved(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel() // pre-cancel context
 
-		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 		err := processor.Process(ctx, pctx)
 		if err == nil {
 			t.Fatal("expected cancellation error, got nil")
@@ -201,7 +200,7 @@ func TestFallbackBehavior_NegativeCasesPreserved(t *testing.T) {
 		processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
 		// Pass non-existent English subtitle path
-		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: filepath.Join(t.TempDir(), "nonexistent.srt"), ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: filepath.Join(t.TempDir(), "nonexistent.srt"), ChineseSubPath: zhPath}
 		err := processor.Process(context.Background(), pctx)
 		if err == nil {
 			t.Fatal("expected error for non-existent source, got nil")
@@ -232,7 +231,7 @@ func TestFallbackBehavior_NegativeCasesPreserved(t *testing.T) {
 		processor := newLLMTestProcessor(t, llm)
 		processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 		err := processor.Process(context.Background(), pctx)
 		if err == nil {
 			t.Fatal("expected hard error on cache ENOTDIR, got nil")
@@ -258,7 +257,7 @@ func TestFallbackBehavior_NegativeCasesPreserved(t *testing.T) {
 		processor := newLLMTestProcessor(t, llm)
 		processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+		pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 		err := processor.Process(context.Background(), pctx)
 		if err == nil {
 			t.Fatal("expected hard error on artifact persistence failure, got nil")
@@ -295,7 +294,6 @@ func TestFallbackBehavior_HTTP401NoRetryFallbackWithReason(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 
 	err := processor.Process(context.Background(), pctx)
@@ -345,7 +343,6 @@ func TestFallbackBehavior_CacheDisabledTraceability(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 
 	err := processor.Process(context.Background(), pctx)

@@ -71,7 +71,6 @@ func TestNewServicePipelineTopology(t *testing.T) {
 	llmMerge := []string{
 		ProcessorNameDualLanguage,
 		ProcessorNameMerger,
-		ProcessorNameStyle,
 		ProcessorNameFontEmbedding,
 		ProcessorNameOutput,
 		ProcessorNameNotification,
@@ -386,7 +385,7 @@ func TestLLMMergerCreatesAndUsesPrivateConversionCopy(t *testing.T) {
 
 	pctx := &ProcessingContext{
 		VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath,
-		NeedsConversion: true, Metadata: map[string]interface{}{},
+		NeedsConversion: true,
 	}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)

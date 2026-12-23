@@ -18,36 +18,18 @@ import (
 	"github.com/fusionn/pkg/logger"
 )
 
-// StyleProcessor injects custom ASS styles into merged subtitle files.
-type StyleProcessor struct {
-	config config.ASSStyleConfig
-	probe  func(context.Context, string) (*executor.FFProbeOutput, error)
-}
+// styleProbe resolves the video geometry used to adapt styles for playback.
+// Nil uses executor.FFProbe.
+type styleProbe func(context.Context, string) (*executor.FFProbeOutput, error)
 
-// NewStyleProcessor creates a new style processor.
-func NewStyleProcessor(cfg config.ASSStyleConfig) *StyleProcessor {
-	return &StyleProcessor{
-		config: cfg,
-		probe:  executor.FFProbe,
-	}
-}
-
-// Name returns the processor name.
-func (p *StyleProcessor) Name() string {
-	return ProcessorNameStyle
-}
-
-// ShouldRun runs if ASS styling is enabled and we have a merged subtitle.
-func (p *StyleProcessor) ShouldRun(pctx *ProcessingContext) bool {
-	return p.config.Enabled && pctx.MergedSubPath != ""
-}
-
-// Process injects custom styles into the ASS file.
-func (p *StyleProcessor) Process(ctx context.Context, pctx *ProcessingContext) error {
+// applyStyle injects custom ASS styles into the merged subtitle file. A file
+// already styled by the renderer (header marker) is preserved unchanged, and
+// parsing failures are a soft skip because the subtitle itself is valid.
+func applyStyle(ctx context.Context, videoPath, assPath string, styleConfig config.ASSStyleConfig, probe styleProbe) error {
 	log := logger.Component("style")
-	log.Debug(ctx, "style_detail", "Style detail", logger.Preview(pctx.MergedSubPath))
+	log.Debug(ctx, "style_detail", "Style detail", logger.Preview(assPath))
 
-	content, err := os.ReadFile(pctx.MergedSubPath)
+	content, err := os.ReadFile(assPath)
 	if err != nil {
 		return fmt.Errorf("failed to read ASS file: %w", err)
 	}
@@ -58,12 +40,11 @@ func (p *StyleProcessor) Process(ctx context.Context, pctx *ProcessingContext) e
 		return nil // Don't fail the job, just skip styling
 	}
 
-	if pctx.Metadata[subtitlellm.MetadataLLMStyled] == true || doc.llmStyled {
+	if doc.llmStyled {
 		log.Info(ctx, "style_preserved", "Subtitle already styled by the LLM renderer, preserving it")
 		return nil
 	}
 
-	styleConfig := p.config
 	playResX, playResY := styleConfig.PlayResX, styleConfig.PlayResY
 	if playResX <= 0 {
 		playResX = assPlayResX
@@ -72,8 +53,11 @@ func (p *StyleProcessor) Process(ctx context.Context, pctx *ProcessingContext) e
 		playResY = assPlayResY
 	}
 	scale, marginV := 1.0, styleConfig.MarginV
-	if pctx.VideoPath != "" {
-		probeOutput, probeErr := p.probe(ctx, pctx.VideoPath)
+	if videoPath != "" {
+		if probe == nil {
+			probe = executor.FFProbe
+		}
+		probeOutput, probeErr := probe(ctx, videoPath)
 		if probeErr != nil {
 			log.Warn(ctx, "style_probe_failed", "Failed to detect video resolution, using configured ASS style", zap.Error(probeErr))
 		} else if width, height, ok := videoDimensions(probeOutput); ok {
@@ -97,7 +81,7 @@ func (p *StyleProcessor) Process(ctx context.Context, pctx *ProcessingContext) e
 	doc.upsertStyles(generateStyles(styleConfig, scale, marginV))
 	doc.llmStyled = true
 
-	if err := os.WriteFile(pctx.MergedSubPath, []byte(doc.String()), 0644); err != nil {
+	if err := os.WriteFile(assPath, []byte(doc.String()), 0644); err != nil {
 		return fmt.Errorf("failed to write styled ASS: %w", err)
 	}
 

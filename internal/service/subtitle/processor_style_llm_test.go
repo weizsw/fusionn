@@ -55,7 +55,7 @@ func styleTestConfig() config.ASSStyleConfig {
 	}
 }
 
-func TestStyleProcessorLeavesNativeLLMRenderUnchanged(t *testing.T) {
+func TestApplyStyleLeavesNativeLLMRenderUnchanged(t *testing.T) {
 	bundle, mapping := llmRenderFixture(t)
 	rendered, err := subtitlellm.Render(bundle, mapping, config.LLMConfig{
 		EnChars: 65, ZhChars: 25, EnGapMS: 400, ZhGapMS: 500, SpanMS: 5500, FillGapMS: 500,
@@ -73,28 +73,15 @@ func TestStyleProcessorLeavesNativeLLMRenderUnchanged(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct {
-		name string
-		meta map[string]interface{}
-	}{
-		{name: "header marker only"},
-		{name: "metadata flag", meta: map[string]interface{}{subtitlellm.MetadataLLMStyled: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "llm.ass")
-			if err := os.WriteFile(path, rendered, 0644); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-			processor := NewStyleProcessor(styleTestConfig())
-			if err := processor.Process(context.Background(), &ProcessingContext{
-				MergedSubPath: path, Metadata: tc.meta,
-			}); err != nil {
-				t.Fatalf("Process: %v", err)
-			}
-			result, _ := os.ReadFile(path)
-			if string(result) != content {
-				t.Fatalf("style processor modified native LLM output:\n%s", result)
-			}
-		})
+	path := filepath.Join(t.TempDir(), "llm.ass")
+	if err := os.WriteFile(path, rendered, 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := applyStyle(context.Background(), "", path, styleTestConfig(), nil); err != nil {
+		t.Fatalf("applyStyle: %v", err)
+	}
+	result, _ := os.ReadFile(path)
+	if string(result) != content {
+		t.Fatalf("applyStyle modified native LLM output:\n%s", result)
 	}
 }

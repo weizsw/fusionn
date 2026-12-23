@@ -17,11 +17,14 @@ import (
 
 type DualLanguageProcessor struct {
 	openccConfig config.OpenCCConfig
+	styleConfig  config.ASSStyleConfig
+	styleProbe   styleProbe
 }
 
-func NewDualLanguageProcessor(openccCfg config.OpenCCConfig) *DualLanguageProcessor {
+func NewDualLanguageProcessor(openccCfg config.OpenCCConfig, styleCfg config.ASSStyleConfig) *DualLanguageProcessor {
 	return &DualLanguageProcessor{
 		openccConfig: openccCfg,
+		styleConfig:  styleCfg,
 	}
 }
 
@@ -33,6 +36,8 @@ func (p *DualLanguageProcessor) Name() string {
 // already be bilingual (for example a "简英双语" track); merging English into
 // them would show the English text twice.
 func (p *DualLanguageProcessor) ShouldRun(pctx *ProcessingContext) bool {
+	// Once a merge stage produced a bilingual file there is no Chinese source
+	// left to inspect; this also keeps a second pass a no-op.
 	return (pctx.ChineseSubSource == ChineseSourceBazarr || pctx.ChineseSubSource == ChineseSourceExtracted) &&
 		pctx.ChineseSubPath != "" &&
 		pctx.MergedSubPath == ""
@@ -101,6 +106,14 @@ func (p *DualLanguageProcessor) Process(ctx context.Context, pctx *ProcessingCon
 
 	pctx.MergedSubPath = outputPath
 	log.Info(ctx, "dual_language_written", "Dual-language ASS written", zap.String("path", outputPath))
+
+	// The already-bilingual path used to rely on the shared style processor.
+	// Apply the same style here so merging LLM output never restyles it.
+	if p.styleConfig.Enabled {
+		if err := applyStyle(ctx, pctx.VideoPath, outputPath, p.styleConfig, p.styleProbe); err != nil {
+			return fmt.Errorf("apply style to dual-language ASS: %w", err)
+		}
+	}
 	return nil
 }
 

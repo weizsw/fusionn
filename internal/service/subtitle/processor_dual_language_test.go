@@ -16,7 +16,7 @@ func init() {
 }
 
 func TestDualLanguageProcessor_Name(t *testing.T) {
-	p := NewDualLanguageProcessor(config.OpenCCConfig{})
+	p := NewDualLanguageProcessor(config.OpenCCConfig{}, config.ASSStyleConfig{})
 	if got := p.Name(); got != "dual_language" {
 		t.Errorf("Name() = %v, want dual_language", got)
 	}
@@ -72,7 +72,7 @@ func TestDualLanguageProcessor_ShouldRun(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewDualLanguageProcessor(config.OpenCCConfig{})
+			p := NewDualLanguageProcessor(config.OpenCCConfig{}, config.ASSStyleConfig{})
 			if got := p.ShouldRun(tt.pctx); got != tt.want {
 				t.Errorf("ShouldRun() = %v, want %v", got, tt.want)
 			}
@@ -98,10 +98,9 @@ func TestDualLanguageProcessor_Process_DualSRT(t *testing.T) {
 		VideoPath:        videoPath,
 		ChineseSubPath:   subPath,
 		ChineseSubSource: ChineseSourceBazarr,
-		Metadata:         make(map[string]interface{}),
 	}
 
-	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false})
+	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false}, config.ASSStyleConfig{})
 	err := p.Process(context.Background(), pctx)
 	if err != nil {
 		t.Fatalf("Process() error = %v", err)
@@ -152,10 +151,9 @@ func TestDualLanguageProcessor_Process_NotDual(t *testing.T) {
 		VideoPath:        videoPath,
 		ChineseSubPath:   subPath,
 		ChineseSubSource: ChineseSourceBazarr,
-		Metadata:         make(map[string]interface{}),
 	}
 
-	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false})
+	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false}, config.ASSStyleConfig{})
 	err := p.Process(context.Background(), pctx)
 	if err != nil {
 		t.Fatalf("Process() error = %v", err)
@@ -196,10 +194,9 @@ Dialogue: 0,0:00:04.00,0:00:06.00,ENG,,0,0,0,,Goodbye
 		VideoPath:        videoPath,
 		ChineseSubPath:   subPath,
 		ChineseSubSource: ChineseSourceBazarr,
-		Metadata:         make(map[string]interface{}),
 	}
 
-	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false})
+	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false}, config.ASSStyleConfig{})
 	err := p.Process(context.Background(), pctx)
 	if err != nil {
 		t.Fatalf("Process() error = %v", err)

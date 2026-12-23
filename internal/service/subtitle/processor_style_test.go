@@ -21,7 +21,7 @@ func init() {
 	logger.Init(true)
 }
 
-func TestStyleProcessor(t *testing.T) {
+func TestApplyStyle(t *testing.T) {
 	// Create temp directory for test files
 	tempDir := t.TempDir()
 
@@ -62,19 +62,6 @@ Dialog: 0,0:00:00.00,0:00:05.00,Default,Test subtitle
 			wantErr:     false,
 		},
 		{
-			name: "Styling disabled",
-			assContent: `[Script Info]
-[V4+ Styles]
-[Events]
-Dialog: test
-`,
-			config: config.ASSStyleConfig{
-				Enabled: false,
-			},
-			shouldStyle: false,
-			wantErr:     false,
-		},
-		{
 			name: "Invalid ASS file (missing Events)",
 			assContent: `[Script Info]
 [V4+ Styles]
@@ -96,25 +83,7 @@ No events here
 				t.Fatalf("Failed to create test file: %v", err)
 			}
 
-			// Create processor
-			processor := NewStyleProcessor(tt.config)
-
-			// Create context
-			pctx := &ProcessingContext{
-				MergedSubPath: assFile,
-			}
-
-			// Test ShouldRun
-			if processor.ShouldRun(pctx) != tt.shouldStyle {
-				t.Errorf("ShouldRun() = %v, want %v", processor.ShouldRun(pctx), tt.shouldStyle)
-			}
-
-			if !tt.shouldStyle {
-				return // Skip processing test
-			}
-
-			// Process
-			err := processor.Process(context.Background(), pctx)
+			err := applyStyle(context.Background(), "", assFile, tt.config, nil)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Process() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -157,7 +126,7 @@ No events here
 	}
 }
 
-func TestStyleProcessorAdaptsFontSizeAndPlacementOnly(t *testing.T) {
+func TestApplyStyleAdaptsFontSizeAndPlacementOnly(t *testing.T) {
 	tests := []struct {
 		name      string
 		width     int
@@ -225,17 +194,13 @@ func TestStyleProcessorAdaptsFontSizeAndPlacementOnly(t *testing.T) {
 				t.Fatalf("Failed to create test file: %v", err)
 			}
 
-			processor := NewStyleProcessor(styleConfig)
-			processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+			probe := func(context.Context, string) (*executor.FFProbeOutput, error) {
 				return &executor.FFProbeOutput{Streams: []executor.StreamInfo{
 					{CodecType: "video", Width: tt.width, Height: tt.height},
 				}}, nil
 			}
 
-			err := processor.Process(context.Background(), &ProcessingContext{
-				VideoPath:     "/media/movie.mkv",
-				MergedSubPath: assFile,
-			})
+			err := applyStyle(context.Background(), "/media/movie.mkv", assFile, styleConfig, probe)
 			if err != nil {
 				t.Fatalf("Process() error = %v", err)
 			}
@@ -324,7 +289,7 @@ func TestVideoDimensionsIgnoresAttachedPictureStream(t *testing.T) {
 	}
 }
 
-func TestStyleProcessorFallsBackAndPreservesDialogueMargin(t *testing.T) {
+func TestApplyStyleFallsBackAndPreservesDialogueMargin(t *testing.T) {
 	const dialogue = "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0000,0000,0007,,Test subtitle"
 	tests := []struct {
 		name        string
@@ -347,7 +312,7 @@ func TestStyleProcessorFallsBackAndPreservesDialogueMargin(t *testing.T) {
 				t.Fatalf("Failed to create test file: %v", err)
 			}
 
-			processor := NewStyleProcessor(config.ASSStyleConfig{
+			styleCfg := config.ASSStyleConfig{
 				Enabled:        true,
 				PrimaryFont:    "Arial",
 				PrimarySize:    20,
@@ -358,15 +323,12 @@ func TestStyleProcessorFallsBackAndPreservesDialogueMargin(t *testing.T) {
 				Outline:        0.5,
 				Shadow:         0.5,
 				MarginV:        5,
-			})
-			processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+			}
+			probe := func(context.Context, string) (*executor.FFProbeOutput, error) {
 				return tt.probeOutput, tt.probeErr
 			}
 
-			err := processor.Process(context.Background(), &ProcessingContext{
-				VideoPath:     "/media/movie.mkv",
-				MergedSubPath: assFile,
-			})
+			err := applyStyle(context.Background(), "/media/movie.mkv", assFile, styleCfg, probe)
 			if err != nil {
 				t.Fatalf("Process() error = %v", err)
 			}
@@ -438,7 +400,7 @@ func TestGenerateStyles(t *testing.T) {
 	}
 }
 
-func TestStyleProcessorPreservesUnknownStylesAndEvents(t *testing.T) {
+func TestApplyStylePreservesUnknownStylesAndEvents(t *testing.T) {
 	assContent := `[Script Info]
 Title: DuoSubs output
 PlayResX: 640
@@ -461,15 +423,15 @@ Dialogue: 0,0:00:03.00,0:00:04.00,Default,,10,10,10,,{\i1}Italic{\i0}
 	if err := os.WriteFile(assFile, []byte(assContent), 0644); err != nil {
 		t.Fatalf("write test file: %v", err)
 	}
-	processor := NewStyleProcessor(config.ASSStyleConfig{
+	styleCfg := config.ASSStyleConfig{
 		Enabled: true, PlayResX: 1920, PlayResY: 1080,
 		PrimaryFont: "PingFang SC", PrimarySize: 52, PrimaryColor: "&H08EFECEA",
 		SecondaryFont: "Helvetica Neue", SecondarySize: 36, SecondaryColor: "&H087BC0E5",
 		Outline: 1.4, Shadow: 1.5, MarginV: 32, MarginLeft: 80, MarginRight: 80,
 		Alignment: 2, BorderStyle: 1, WrapStyle: "0", ScaleX: 100,
 		LineHeightRatio: 1.23, BlockPadding: 16, CollisionGap: 12,
-	})
-	err := processor.Process(context.Background(), &ProcessingContext{MergedSubPath: assFile})
+	}
+	err := applyStyle(context.Background(), "", assFile, styleCfg, nil)
 	if err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -520,7 +482,7 @@ Dialogue: 0,0:00:03.00,0:00:04.00,Default,,10,10,10,,{\i1}Italic{\i0}
 	}
 }
 
-func TestStyleProcessorSkipsLLMStyledOutput(t *testing.T) {
+func TestApplyStyleSkipsLLMStyledOutput(t *testing.T) {
 	const llmOutput = `[Script Info]
 ; fusionn-llm-styled
 PlayResX: 1920
@@ -537,35 +499,21 @@ Style: TopEng,Helvetica Neue,36,&H087BC0E5,&H000000FF,&H30141414,&H80000000,0,0,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an2\pos(960,1048)}你好\N{\rEng}Hello
 `
-	for _, tc := range []struct {
-		name    string
-		content string
-		meta    map[string]interface{}
-	}{
-		{name: "header marker", content: llmOutput},
-		{name: "metadata flag", content: strings.Replace(llmOutput, "; fusionn-llm-styled\n", "", 1), meta: map[string]interface{}{subtitlellm.MetadataLLMStyled: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assFile := filepath.Join(t.TempDir(), "llm.ass")
-			if err := os.WriteFile(assFile, []byte(tc.content), 0644); err != nil {
-				t.Fatalf("write: %v", err)
-			}
-			processor := NewStyleProcessor(config.ASSStyleConfig{Enabled: true, PrimarySize: 20, SecondarySize: 13})
-			err := processor.Process(context.Background(), &ProcessingContext{
-				MergedSubPath: assFile, Metadata: tc.meta,
-			})
-			if err != nil {
-				t.Fatalf("Process() error = %v", err)
-			}
-			result, _ := os.ReadFile(assFile)
-			if string(result) != tc.content {
-				t.Fatalf("LLM output was modified:\n%s", result)
-			}
-		})
+	assFile := filepath.Join(t.TempDir(), "llm.ass")
+	if err := os.WriteFile(assFile, []byte(llmOutput), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	err := applyStyle(context.Background(), "", assFile, config.ASSStyleConfig{Enabled: true, PrimarySize: 20, SecondarySize: 13}, nil)
+	if err != nil {
+		t.Fatalf("applyStyle() error = %v", err)
+	}
+	result, _ := os.ReadFile(assFile)
+	if string(result) != llmOutput {
+		t.Fatalf("LLM output was modified:\n%s", result)
 	}
 }
 
-func TestStyleProcessorConvertsCoordinatesFromOldCanvas(t *testing.T) {
+func TestApplyStyleConvertsCoordinatesFromOldCanvas(t *testing.T) {
 	assContent := `[Script Info]
 PlayResX: 384
 PlayResY: 288
@@ -585,14 +533,14 @@ Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,plain
 	if err := os.WriteFile(assFile, []byte(assContent), 0644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	processor := NewStyleProcessor(config.ASSStyleConfig{
+	styleCfg := config.ASSStyleConfig{
 		Enabled: true, PlayResX: 1920, PlayResY: 1080,
 		PrimaryFont: "Arial", PrimarySize: 52, SecondaryFont: "Arial", SecondarySize: 36,
 		MarginV: 32, MarginLeft: 80, MarginRight: 80, Alignment: 2, BorderStyle: 1,
 		ScaleX: 100, LineHeightRatio: 1.23, BlockPadding: 16, CollisionGap: 12,
-	})
-	if err := processor.Process(context.Background(), &ProcessingContext{MergedSubPath: assFile}); err != nil {
-		t.Fatalf("Process() error = %v", err)
+	}
+	if err := applyStyle(context.Background(), "", assFile, styleCfg, nil); err != nil {
+		t.Fatalf("applyStyle() error = %v", err)
 	}
 	result, _ := os.ReadFile(assFile)
 	text := string(result)
@@ -652,7 +600,7 @@ func styleLine(t *testing.T, styles, name string) string {
 	return ""
 }
 
-func TestStyleProcessorAdaptsLegacyCanvasSizesForWideVideo(t *testing.T) {
+func TestApplyStyleAdaptsLegacyCanvasSizesForWideVideo(t *testing.T) {
 	// Legacy 384x288 config values must be migrated by the loader, but a
 	// hand-built 1080p config must scale for a 2.35:1 encoded frame while
 	// keeping the same 16:9 output placement.
@@ -679,14 +627,13 @@ func TestStyleProcessorAdaptsLegacyCanvasSizesForWideVideo(t *testing.T) {
 			if err := os.WriteFile(assFile, []byte("[Events]\nDialogue: test\n"), 0644); err != nil {
 				t.Fatalf("write: %v", err)
 			}
-			processor := NewStyleProcessor(cfg)
-			processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
+			probe := func(context.Context, string) (*executor.FFProbeOutput, error) {
 				return &executor.FFProbeOutput{Streams: []executor.StreamInfo{
 					{CodecType: "video", Width: tc.width, Height: tc.height},
 				}}, nil
 			}
-			if err := processor.Process(context.Background(), &ProcessingContext{VideoPath: "/media/movie.mkv", MergedSubPath: assFile}); err != nil {
-				t.Fatalf("Process() error = %v", err)
+			if err := applyStyle(context.Background(), "/media/movie.mkv", assFile, cfg, probe); err != nil {
+				t.Fatalf("applyStyle() error = %v", err)
 			}
 			result, _ := os.ReadFile(assFile)
 			want := "Style: Default,Arial," + strconv.Itoa(tc.wantSize) + ","

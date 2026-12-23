@@ -80,9 +80,8 @@ func NewService(cfg *config.Config, redisClient QueueClient, mergeQueue *queue.M
 	if err != nil {
 		return nil, err
 	}
-	mergePipeline.AddProcessor(NewDualLanguageProcessor(cfg.Subtitle.OpenCC))
+	mergePipeline.AddProcessor(NewDualLanguageProcessor(cfg.Subtitle.OpenCC, cfg.Subtitle.ASSStyle))
 	mergePipeline.AddProcessor(mergerProc)
-	mergePipeline.AddProcessor(NewStyleProcessor(cfg.Subtitle.ASSStyle))
 	mergePipeline.AddProcessor(NewFontEmbeddingProcessor(cfg.Subtitle.FontEmbedding))
 	mergePipeline.AddProcessor(NewOutputProcessor(cfg.Subtitle.OutputSameDir))
 	notifier := NewNotificationProcessor(appriseClient, cfg.Apprise.Enabled)
@@ -132,7 +131,6 @@ func (s *Service) ProcessMedia(ctx context.Context, params MediaParams) (err err
 		SonarrSeriesID:  params.SonarrSeriesID,
 		SonarrEpisodeID: params.SonarrEpisodeID,
 		RadarrID:        params.RadarrID,
-		Metadata:        make(map[string]interface{}),
 	}
 
 	// The webhook runs this on its own goroutine, outside gin's recovery, so a
@@ -309,7 +307,6 @@ func newMergeProcessingContext(job *queue.MergeJob) *ProcessingContext {
 		MediaType:        job.MediaType,
 		ChineseSubSource: job.ChineseSubSource,
 		NeedsConversion:  job.NeedsConversion,
-		Metadata:         make(map[string]interface{}),
 	}
 	if job.HasProbe {
 		streams := make([]executor.StreamInfo, 0, 2)

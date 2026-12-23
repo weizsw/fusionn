@@ -58,6 +58,8 @@ func (p *MergerProcessor) Name() string {
 
 // ShouldRun determines if merging should run.
 func (p *MergerProcessor) ShouldRun(pctx *ProcessingContext) bool {
+	// The dual-language step leaves MergedSubPath set when the source was
+	// already bilingual; there is nothing to merge then.
 	return pctx.MergedSubPath == "" && pctx.EnglishSubPath != "" && pctx.ChineseSubPath != ""
 }
 
@@ -300,12 +302,6 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 		return fmt.Errorf("write merged subtitles: %w", err)
 	}
 
-	if pctx.Metadata == nil {
-		pctx.Metadata = make(map[string]interface{})
-	}
-	// The renderer already applied the final styles, PlayRes and explicit
-	// positions; prevent the style processor from rewriting them.
-	pctx.Metadata[subtitlellm.MetadataLLMStyled] = true
 	pctx.MergedSubPath = mergedPath
 
 	log.Info(ctx, "merge_completed", "Merge completed", zap.String("path", mergedPath))

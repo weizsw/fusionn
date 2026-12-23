@@ -232,16 +232,12 @@ func TestLLMMergerProcessWritesArtifactsAndMarksStyled(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
 	if probed != 1 {
 		t.Fatalf("probe calls = %d, want 1", probed)
-	}
-	if pctx.Metadata[subtitlellm.MetadataLLMStyled] != true {
-		t.Fatal("llm_styled metadata was not set")
 	}
 	// The artifacts live under the persistent cache directory, so they survive
 	// the isolated merge directory the cleanup processor removes.
@@ -313,14 +309,14 @@ func TestLLMMergerProcessWritesArtifactsAndMarksStyled(t *testing.T) {
 	}
 }
 
-func TestLLMMergerStyleProcessorPreservesRenderedOutput(t *testing.T) {
+func TestLLMMergerApplyStylePreservesRenderedOutput(t *testing.T) {
 	videoPath, enPath, zhPath := mergerFixture(t)
 	processor := newLLMTestProcessor(t, llmMergerTestConfig(t, pairingHandler(t)))
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
 		return nil, errors.New("ffprobe unavailable")
 	}
 
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -329,9 +325,8 @@ func TestLLMMergerStyleProcessorPreservesRenderedOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	style := NewStyleProcessor(llmStyleConfig())
-	if err := style.Process(context.Background(), pctx); err != nil {
-		t.Fatalf("style Process() error = %v", err)
+	if err := applyStyle(context.Background(), pctx.VideoPath, pctx.MergedSubPath, llmStyleConfig(), nil); err != nil {
+		t.Fatalf("applyStyle() error = %v", err)
 	}
 	after, err := os.ReadFile(pctx.MergedSubPath)
 	if err != nil {
@@ -348,7 +343,7 @@ func TestLLMMergerProbeFailureFallsBackToConfiguredStyle(t *testing.T) {
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) {
 		return nil, errors.New("ffprobe not installed")
 	}
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -372,7 +367,7 @@ func TestLLMMergerProbeDimensionsAdaptWideFrame(t *testing.T) {
 			{CodecType: "video", Width: 1920, Height: 800},
 		}}, nil
 	}
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -399,7 +394,7 @@ func TestLLMMergerRequestFailureFallsBackToNativeASS(t *testing.T) {
 	processor := newLLMTestProcessor(t, llm)
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	err := processor.Process(context.Background(), pctx)
 	if err != nil {
 		t.Fatalf("Process() error = %v, want fallback with nil error", err)
@@ -451,7 +446,7 @@ func TestLLMMergerCancellationReturnsContextError(t *testing.T) {
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
 	ctx, cancel := context.WithCancel(context.Background())
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	done := make(chan error, 1)
 	go func() { done <- processor.Process(ctx, pctx) }()
 
@@ -481,7 +476,7 @@ func TestLLMMergerCanceledBeforeStartMakesNoRequest(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	err := processor.Process(ctx, pctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Process() error = %v, want context.Canceled", err)
@@ -524,7 +519,7 @@ func TestLLMMergerUsesImportMappingWithoutHTTP(t *testing.T) {
 	firstLLM := llmMergerTestConfig(t, pairingHandler(t))
 	first := newLLMTestProcessor(t, firstLLM)
 	first.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
-	firstCtx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	firstCtx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := first.Process(context.Background(), firstCtx); err != nil {
 		t.Fatalf("first Process() error = %v", err)
 	}
@@ -541,7 +536,7 @@ func TestLLMMergerUsesImportMappingWithoutHTTP(t *testing.T) {
 	processor := newLLMTestProcessor(t, llm)
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -575,9 +570,8 @@ func TestLLMMergerUsesImportMappingWithoutHTTP(t *testing.T) {
 	// Downstream parity: the style processor must leave the rendered file byte
 	// identical, and the source media/subtitles must remain untouched.
 	before := append([]byte(nil), content...)
-	style := NewStyleProcessor(llmStyleConfig())
-	if err := style.Process(context.Background(), pctx); err != nil {
-		t.Fatalf("style Process() error = %v", err)
+	if err := applyStyle(context.Background(), pctx.VideoPath, pctx.MergedSubPath, llmStyleConfig(), nil); err != nil {
+		t.Fatalf("applyStyle() error = %v", err)
 	}
 	after, err := os.ReadFile(pctx.MergedSubPath)
 	if err != nil {
@@ -625,7 +619,7 @@ func TestLLMMergerReplaysWithoutNetworkFromPersistentCache(t *testing.T) {
 
 	first := newLLMTestProcessor(t, llm)
 	first.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := first.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("first Process() error = %v", err)
 	}
@@ -645,7 +639,7 @@ func TestLLMMergerReplaysWithoutNetworkFromPersistentCache(t *testing.T) {
 	server.Close()
 	second := newLLMTestProcessor(t, llm)
 	second.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
-	secondCtx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	secondCtx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := second.Process(context.Background(), secondCtx); err != nil {
 		t.Fatalf("cached Process() error = %v", err)
 	}
@@ -676,7 +670,7 @@ func TestLLMMergerCacheDisabledWithoutCacheDirKeepsDiagnosticsPrivate(t *testing
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
 	// Cache disabled means no diagnostics at all, even with no cache dir.
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -695,7 +689,7 @@ func TestLLMMergerCacheDisabledPersistsNothing(t *testing.T) {
 	processor := newLLMTestProcessor(t, llm)
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -706,9 +700,6 @@ func TestLLMMergerCacheDisabledPersistsNothing(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("cache disabled still wrote %d entries to %s", len(entries), cacheDir)
-	}
-	if pctx.Metadata[subtitlellm.MetadataLLMStyled] != true {
-		t.Fatal("llm_styled metadata missing")
 	}
 	if _, err := os.Stat(pctx.MergedSubPath); err != nil {
 		t.Fatalf("merged output missing with cache disabled: %v", err)
@@ -723,7 +714,7 @@ func TestLLMMergerPersistedMappingIsReimportable(t *testing.T) {
 	llm := llmMergerTestConfig(t, pairingHandler(t))
 	processor := newLLMTestProcessor(t, llm)
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -749,7 +740,7 @@ func TestLLMMergerPersistedMappingIsReimportable(t *testing.T) {
 	importProcessor := newLLMTestProcessor(t, importLLM)
 	importProcessor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-	importCtx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	importCtx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := importProcessor.Process(context.Background(), importCtx); err != nil {
 		t.Fatalf("reimport Process() error = %v", err)
 	}
@@ -771,7 +762,7 @@ func TestLLMMergerPersistedMappingIsReimportable(t *testing.T) {
 
 // TestLLMMergerNilMetadataStillMarksStyled covers contexts created without a
 // metadata map, such as hand-built jobs and tests.
-func TestLLMMergerNilMetadataStillMarksStyled(t *testing.T) {
+func TestLLMMergerRendersWithoutMetadataMap(t *testing.T) {
 	videoPath, enPath, zhPath := mergerFixture(t)
 	processor := newLLMTestProcessor(t, llmMergerTestConfig(t, pairingHandler(t)))
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
@@ -779,12 +770,6 @@ func TestLLMMergerNilMetadataStillMarksStyled(t *testing.T) {
 	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
-	}
-	if pctx.Metadata == nil {
-		t.Fatal("metadata map was not initialized")
-	}
-	if pctx.Metadata[subtitlellm.MetadataLLMStyled] != true {
-		t.Fatal("llm_styled metadata missing for nil starting map")
 	}
 }
 
@@ -795,7 +780,7 @@ func TestLLMMergerArtifactsNeverContainAPIKey(t *testing.T) {
 	processor := newLLMTestProcessor(t, llm)
 	processor.probe = func(context.Context, string) (*executor.FFProbeOutput, error) { return nil, errors.New("no probe") }
 
-	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath, Metadata: map[string]interface{}{}}
+	pctx := &ProcessingContext{VideoPath: videoPath, EnglishSubPath: enPath, ChineseSubPath: zhPath}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
 	}
@@ -847,7 +832,6 @@ func TestLLMMergerLazilyCreatesMergeDirAfterAlignment(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
@@ -906,7 +890,6 @@ func TestLLMMergerRecreatesDeletedMergeDirBeforeWritingOutput(t *testing.T) {
 		EnglishSubPath:  enPath,
 		ChineseSubPath:  zhPath,
 		NeedsConversion: true,
-		Metadata:        map[string]interface{}{},
 	}
 
 	var deletedBeforeWrite bool
@@ -1026,7 +1009,6 @@ func TestLLMMergerOverlapsBaseWordAlignmentWithLLMAlignment(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
@@ -1170,7 +1152,6 @@ func TestLLMMergerAlignsDeltaScreenPlanCuesAfterAlignment(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)
@@ -1242,7 +1223,6 @@ func TestLLMMergerCancellationStopsInFlightWordAlignment(t *testing.T) {
 		VideoPath:      videoPath,
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
-		Metadata:       map[string]interface{}{},
 	}
 	done := make(chan error, 1)
 	go func() { done <- processor.Process(ctx, pctx) }()
@@ -1311,7 +1291,6 @@ func TestLLMMergerReusesPrepopulatedProbeOutput(t *testing.T) {
 		EnglishSubPath: enPath,
 		ChineseSubPath: zhPath,
 		ProbeOutput:    precomputedProbe,
-		Metadata:       map[string]interface{}{},
 	}
 	if err := processor.Process(context.Background(), pctx); err != nil {
 		t.Fatalf("Process() error = %v", err)

@@ -30,7 +30,7 @@ flowchart LR
     C --> D
 
     subgraph D [Merge pipeline - async worker]
-        D1[Merger<br/>LLM] --> D2[Style] --> D3[Font embedding] --> D4[Output] --> D5[Notify] --> D6[Cleanup]
+        D1[Merger<br/>LLM or dual-language + style] --> D2[Font embedding] --> D3[Output] --> D4[Notify] --> D5[Cleanup]
     end
 
     D5 -.-> E[Apprise]
