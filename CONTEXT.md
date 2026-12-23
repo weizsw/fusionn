@@ -24,6 +24,13 @@ _Avoid_: Baked-in black bar
 Blank output-canvas space added outside the encoded video frame by the playback system to preserve aspect ratio.
 _Avoid_: Encoded letterbox bar
 
+**SDH 字幕轨**:
+面向听障观众的英文字幕轨，除台词外还写出声音描述。识别依据：轨道带听障标记，或轨道标题含 SDH、hearing impaired 或单独成词的 CC。
+
+**音效说明**:
+SDH 字幕轨中整条包在括号里、描述声音而非台词的字幕，例如 `[door slams]`、`(sighs)`。带音乐符号的括号说明属于歌词字幕，不算音效说明；台词中夹带的括号描述（如 `(Laughs) Fine.`）也不算。
+_Avoid_: SDH 内容（泛指整条轨）
+
 **普通字幕**:
 同一条字幕呈现一个说话人的一段连续台词。原文可以是一行或多行。
 
