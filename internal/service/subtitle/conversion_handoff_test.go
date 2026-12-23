@@ -190,9 +190,6 @@ func TestProcessWithSubtitlesJobValuesUnchanged(t *testing.T) {
 	}
 }
 
-// openccConverter is the OpenCC seam of the LLM merger.
-type openccConverter func(ctx context.Context, inputPath, outputPath, configName string) error
-
 // convertTraditionalStub replaces 後 with 后, standing in for a working OpenCC.
 func convertTraditionalStub(_ context.Context, inputPath, outputPath, _ string) error {
 	data, err := os.ReadFile(inputPath)

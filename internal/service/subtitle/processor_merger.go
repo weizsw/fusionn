@@ -33,7 +33,7 @@ type MergerProcessor struct {
 	llmConfig     config.LLMConfig
 	styleConfig   config.ASSStyleConfig
 	openccConfig  config.OpenCCConfig
-	convertOpenCC func(ctx context.Context, inputPath, outputPath, configName string) error
+	convertOpenCC openccConverter
 	probe         func(context.Context, string) (*executor.FFProbeOutput, error)
 	alignWords    func(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error)
 }
@@ -143,15 +143,29 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 	var bundle subtitlellm.Bundle
 	var bundleLoaded bool
 	if pctx.NeedsConversion {
-		convertedZh, convertedBundle, err := p.convertChineseFile(ctx, enPath, zhPath, outputDir)
+		raw, err := os.ReadFile(zhPath)
+		if err != nil {
+			return fmt.Errorf("read Chinese subtitle: %w", err)
+		}
+		converted, applied, err := convertChineseSubtitle(ctx, string(raw), outputDir, p.openccConfig, p.convertOpenCC)
 		if err != nil {
 			return err
 		}
-		if convertedZh != "" {
-			zhPath = convertedZh
-			pctx.ConversionApplied = true
-			if convertedBundle != nil {
-				bundle = *convertedBundle
+		if applied {
+			convertedZh := filepath.Join(outputDir, "zh.converted"+filepath.Ext(zhPath))
+			if err := os.WriteFile(convertedZh, []byte(converted), 0644); err != nil {
+				return fmt.Errorf("write converted Chinese subtitle: %w", err)
+			}
+			// The converted file must still parse as a matching source track;
+			// otherwise discard it rather than changing the mapping.
+			convertedBundle, err := subtitlellm.LoadSources(enPath, convertedZh)
+			if err != nil {
+				logger.Component("conversion").Warn(ctx, "conversion_parse_failed",
+					"Failed to parse converted Chinese subtitles, using original text", zap.Error(err))
+			} else {
+				zhPath = convertedZh
+				pctx.ConversionApplied = true
+				bundle = convertedBundle
 				bundleLoaded = true
 			}
 		}
@@ -357,49 +371,6 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 // mergeDirPath returns the isolated temp directory path under the video's folder.
 func mergeDirPath(videoPath string) string {
 	return filepath.Join(filepath.Dir(videoPath), fmt.Sprintf(".fusionn-merge-%s", uuid.New().String()))
-}
-
-// convertChineseFile converts a Traditional Chinese subtitle on a private copy
-// inside the merge directory and returns its path along with the validated
-// source bundle. OpenCC substitutes text line by line, so native ASS
-// alignment/position metadata is preserved; the source file is untouched. An
-// empty path means conversion was disabled or failed and the caller should keep
-// the original track.
-func (p *MergerProcessor) convertChineseFile(ctx context.Context, enPath, zhPath, outputDir string) (string, *subtitlellm.Bundle, error) {
-	log := logger.Component("merger")
-	if !p.openccConfig.Enabled {
-		log.Warn(ctx, "conversion_disabled", "Traditional Chinese conversion requested but OpenCC is disabled, using original Chinese text")
-		return "", nil, nil
-	}
-	if p.convertOpenCC == nil {
-		return "", nil, errors.New("opencc converter is not configured")
-	}
-
-	configName := p.openccConfig.Config
-	if configName == "" {
-		configName = "t2s.json"
-	}
-	outputPath := filepath.Join(outputDir, "zh.converted"+filepath.Ext(zhPath))
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return "", nil, fmt.Errorf("failed to create output directory: %w", err)
-	}
-	if err := p.convertOpenCC(ctx, zhPath, outputPath, configName); err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-		log.Warn(ctx, "conversion_failed", "OpenCC conversion failed, using original Chinese text", zap.Error(err))
-		return "", nil, nil
-	}
-	// The converted file must still parse as a matching source track; otherwise
-	// discard it rather than changing the mapping.
-	bundle, err := subtitlellm.LoadSources(enPath, outputPath)
-	if err != nil {
-		log.Warn(ctx, "conversion_parse_failed", "Failed to parse converted Chinese subtitles, using original text", zap.Error(err))
-		return "", nil, nil
-	}
-	log.Info(ctx, "conversion_applied", "Applied OpenCC Traditional to Simplified conversion",
-		zap.String("path", outputPath))
-	return outputPath, &bundle, nil
 }
 
 func (p *MergerProcessor) runAlignWords(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
