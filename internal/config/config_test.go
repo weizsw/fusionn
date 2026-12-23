@@ -447,6 +447,7 @@ server:
   port: 8080
 subtitle:
   enabled: true
+  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -475,6 +476,7 @@ func TestRemovedDuoSubsConfigIsRejected(t *testing.T) {
 		name   string
 		config string
 		env    string
+		envSet bool
 	}{
 		{
 			name: "duosubs engine",
@@ -494,6 +496,16 @@ server:
 subtitle:
   enabled: true
   engine: "bogus"
+`,
+		},
+		{
+			name: "empty engine in file",
+			config: `
+server:
+  port: 8080
+subtitle:
+  enabled: true
+  engine: ""
 `,
 		},
 		{
@@ -532,10 +544,21 @@ subtitle:
 `,
 			env: "duosubs",
 		},
+		{
+			name: "empty engine from env",
+			config: `
+server:
+  port: 8080
+subtitle:
+  enabled: true
+`,
+			env:    "",
+			envSet: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.env != "" {
+			if tc.env != "" || tc.envSet {
 				t.Setenv("FUSIONN_SUBTITLE_ENGINE", tc.env)
 			}
 			_, err := Load(writeConfig(t, tc.config))

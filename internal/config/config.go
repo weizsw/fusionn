@@ -605,21 +605,21 @@ func setDefaults(v *viper.Viper) {
 }
 
 // rejectRemovedDuoSubsConfig rejects config files or environment overrides
-// that still select the removed DuoSubs engine. The engine key is gone, and
-// LLM merge is the only engine; engine: "llm" is accepted silently.
+// that still set the removed engine selector. The engine key is gone, and
+// LLM merge is the only engine; engine: "llm" is accepted silently, while an
+// explicit empty value is still an explicitly set key.
 func rejectRemovedDuoSubsConfig(v *viper.Viper) error {
 	if v.InConfig("subtitle.duosubs") {
 		return fmt.Errorf("DuoSubs was removed; delete the subtitle.duosubs section from the config")
 	}
-	engine := ""
 	if v.InConfig("subtitle.engine") {
-		engine = v.GetString("subtitle.engine")
+		engine := v.GetString("subtitle.engine")
+		if !strings.EqualFold(strings.TrimSpace(engine), "llm") {
+			return fmt.Errorf("subtitle.engine %q is no longer supported because DuoSubs was removed; delete subtitle.engine from the config", engine)
+		}
 	}
-	if env, ok := os.LookupEnv("FUSIONN_SUBTITLE_ENGINE"); ok && strings.TrimSpace(env) != "" {
-		engine = env
-	}
-	if engine != "" && !strings.EqualFold(strings.TrimSpace(engine), "llm") {
-		return fmt.Errorf("subtitle.engine %q is no longer supported because DuoSubs was removed; delete subtitle.engine from the config", engine)
+	if env, ok := os.LookupEnv("FUSIONN_SUBTITLE_ENGINE"); ok && !strings.EqualFold(strings.TrimSpace(env), "llm") {
+		return fmt.Errorf("FUSIONN_SUBTITLE_ENGINE %q is no longer supported because DuoSubs was removed; unset it", env)
 	}
 	return nil
 }
