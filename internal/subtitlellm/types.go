@@ -189,10 +189,11 @@ type SemanticRelation struct {
 
 // SemanticRecheckAudit counts the semantic rechecks of one alignment and render run.
 type SemanticRecheckAudit struct {
-	Candidates int      `json:"candidates"`
-	Requested  int      `json:"requested"`
-	Applied    int      `json:"applied"`
-	Failures   []string `json:"failures,omitempty"`
+	Candidates     int               `json:"candidates"`
+	Requested      int               `json:"requested"`
+	Applied        int               `json:"applied"`
+	Failures       []string          `json:"failures,omitempty"`
+	CacheCorrupted []CacheCorruption `json:"cache_corrupted,omitempty"`
 }
 
 // ScreenPlan is one model-proposed re-segmentation of a mapping group into
@@ -215,14 +216,15 @@ type ScreenText struct {
 // Candidates, Requested, Requests and CacheHits come from alignment; Applied
 // and Rejected are recorded by the renderer, which validates each plan.
 type ScreenPlanAudit struct {
-	Candidates    int                 `json:"candidates"`
-	Requested     int                 `json:"requested"`
-	Applied       int                 `json:"applied"`
-	Rejected      map[string]int      `json:"rejected,omitempty"`
-	RejectedGroup []RejectedPlanGroup `json:"rejected_groups,omitempty"`
-	Requests      int                 `json:"requests"`
-	CacheHits     int                 `json:"cache_hits"`
-	Failures      []string            `json:"failures,omitempty"`
+	Candidates     int                 `json:"candidates"`
+	Requested      int                 `json:"requested"`
+	Applied        int                 `json:"applied"`
+	Rejected       map[string]int      `json:"rejected,omitempty"`
+	RejectedGroup  []RejectedPlanGroup `json:"rejected_groups,omitempty"`
+	Requests       int                 `json:"requests"`
+	CacheHits      int                 `json:"cache_hits"`
+	Failures       []string            `json:"failures,omitempty"`
+	CacheCorrupted []CacheCorruption   `json:"cache_corrupted,omitempty"`
 	// Retried counts the plans the pre-render check rejected and sent back
 	// with their reason; Recovered counts the ones the answer fixed.
 	Retried   int         `json:"retried"`
@@ -258,10 +260,11 @@ type SplitCheck struct {
 
 // SplitCheckAudit counts the order checks of one alignment run.
 type SplitCheckAudit struct {
-	Asked      int      `json:"asked"`
-	Confirmed  int      `json:"confirmed"`
-	Unanswered int      `json:"unanswered"`
-	Failures   []string `json:"failures,omitempty"`
+	Asked          int               `json:"asked"`
+	Confirmed      int               `json:"confirmed"`
+	Unanswered     int               `json:"unanswered"`
+	Failures       []string          `json:"failures,omitempty"`
+	CacheCorrupted []CacheCorruption `json:"cache_corrupted,omitempty"`
 }
 
 // Coverage reports how many source cues each language contributed.

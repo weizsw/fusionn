@@ -60,6 +60,7 @@ type Engine struct {
 	httpClient    *http.Client
 	transportOnce sync.Once
 	transport     *http.Transport
+	port          chatPort
 }
 
 // NewEngine returns an alignment engine using the default HTTP transport.
@@ -173,7 +174,7 @@ const (
 	windowErrorNone       windowErrorKind = iota
 	windowErrorDegradable                 // HTTP 4xx/5xx, client local timeout, malformed model JSON/schema
 	windowErrorContext                    // parent context.Canceled or context.DeadlineExceeded
-	windowErrorCacheIO                    // cache filesystem read/write/remove failure
+	windowErrorCacheIO                    // cache filesystem read/remove failure
 	windowErrorFatal                      // payload build failure, source/bundle failure, internal marshal failure
 )
 
@@ -185,15 +186,29 @@ func (e *cacheCorruptError) Error() string { return e.cause.Error() }
 func (e *cacheCorruptError) Unwrap() error { return e.cause }
 
 type fetchedWindow struct {
-	index       int
-	record      *cacheRecord
-	requests    int
-	err         error
-	kind        windowErrorKind
-	cached      bool
-	corruptPath string
-	corruptErr  error
-	retries     []string
+	index      int
+	record     *cacheRecord
+	accounting llmCallAccounting
+	err        error
+	kind       windowErrorKind
+	corruption *cacheCorruption
+	retries    []string
+}
+
+// windowErrorKindOf maps the shared call classification to the window's.
+func windowErrorKindOf(k llmCallErrorKind) windowErrorKind {
+	switch k {
+	case llmCallDegradable:
+		return windowErrorDegradable
+	case llmCallContext:
+		return windowErrorContext
+	case llmCallCacheIO:
+		return windowErrorCacheIO
+	case llmCallFatal:
+		return windowErrorFatal
+	default:
+		return windowErrorNone
+	}
 }
 
 // Align produces a validated ID mapping for the bundle. Subtitle text is never
@@ -205,9 +220,10 @@ type fetchedWindow struct {
 // responses, Align restores the cues of those windows and pairs them by
 // timing, preserving all successful model pairings and recording failed
 // windows in Audit. Align returns an error only for fatal conditions such as
-// context cancellation, invalid configuration or source tracks, or cache I/O
-// failures. An explicitly configured MappingPath is imported and validated
-// instead of calling the model.
+// context cancellation, invalid configuration or source tracks, or cache read
+// failures. A cache write failure is logged and never fails the merge. An
+// explicitly configured MappingPath is imported and validated instead of
+// calling the model.
 func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig) (Mapping, Audit, error) {
 	if err := validateLLMConfig(cfg); err != nil {
 		return Mapping{}, Audit{}, err
@@ -246,21 +262,12 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	batches := make([]batch, 0, len(windows))
 	failed := make([]int, 0)
 	models := map[string]bool{}
-	httpAttempts := 0
+	accounting := llmCallAccounting{}
 	for position, result := range records {
-		if result.cached {
-			audit.CacheHits++
+		accounting.add(result.accounting)
+		if result.corruption != nil {
+			audit.CacheCorrupted = append(audit.CacheCorrupted, windowCorruption(position, result.corruption, resolveAPIKey(cfg)))
 		}
-		if result.corruptPath != "" {
-			reason := ""
-			if result.corruptErr != nil {
-				reason = result.corruptErr.Error()
-			}
-			audit.CacheCorrupted = append(audit.CacheCorrupted, CacheCorruption{
-				Window: position, Path: result.corruptPath, Reason: redactError(reason, resolveAPIKey(cfg)),
-			})
-		}
-		httpAttempts += result.requests
 		if result.record != nil {
 			for _, attempt := range result.record.Attempts {
 				if attempt.Model != "" {
@@ -384,8 +391,10 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	audit.SplitChecks = splitAudit
 	audit.ScreenPlans = planAudit
 	audit.SemanticRechecks = recheckAudit
-	httpAttempts += splitRequests + recheckRequests
-	audit.CacheHits += splitHits + recheckHits
+	accounting.add(llmCallAccounting{
+		Requests:  splitRequests + recheckRequests,
+		CacheHits: splitHits + recheckHits,
+	})
 
 	mapping := Mapping{
 		Version:           Version,
@@ -410,7 +419,8 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	}
 	mapping.Fingerprint = fingerprint
 
-	audit.HTTPAttempts = httpAttempts
+	audit.HTTPAttempts = accounting.Requests
+	audit.CacheHits = accounting.CacheHits
 	audit.FailedWindows = failed
 	audit.ResolvedModels = sortedKeys(models)
 	audit.Provenance = &Provenance{
@@ -421,8 +431,8 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	if ctx.Err() != nil {
 		return mapping, audit, ctx.Err()
 	}
-	// Cache I/O, parent context, or internal build failures are fatal and must
-	// surface with their cause intact.
+	// Cache read/remove, parent context, or internal build failures are fatal
+	// and must surface with their cause intact.
 	for _, result := range records {
 		if result.err != nil {
 			switch result.kind {
@@ -601,7 +611,7 @@ func (e *Engine) fetchAll(ctx context.Context, bundle Bundle, windows []window, 
 	}
 	close(jobs)
 
-	client := e.clientFor(cfg)
+	port := e.chatPortFor(cfg)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -615,7 +625,7 @@ func (e *Engine) fetchAll(ctx context.Context, bundle Bundle, windows []window, 
 					results[index] = fetchedWindow{index: index, err: runCtx.Err(), kind: windowErrorContext}
 					continue
 				}
-				results[index] = e.fetchWindowRecovered(runCtx, client, bundle, windows[index], cfg, cacheDir)
+				results[index] = e.fetchWindowRecovered(runCtx, port, bundle, windows[index], cfg, cacheDir)
 			}
 		}()
 	}
@@ -626,13 +636,13 @@ func (e *Engine) fetchAll(ctx context.Context, bundle Bundle, windows []window, 
 // fetchWindowRecovered runs fetchWindow and turns a panic into a fatal window
 // error instead of ending the process. Align returns it with its cause intact,
 // so the job's failure report carries the recovered stack.
-func (e *Engine) fetchWindowRecovered(ctx context.Context, client *http.Client, bundle Bundle, w window, cfg config.LLMConfig, cacheDir string) (result fetchedWindow) {
+func (e *Engine) fetchWindowRecovered(ctx context.Context, port chatPort, bundle Bundle, w window, cfg config.LLMConfig, cacheDir string) (result fetchedWindow) {
 	defer func() {
 		if r := recover(); r != nil {
 			result = fetchedWindow{index: w.Index, err: logger.Recovered(r), kind: windowErrorFatal}
 		}
 	}()
-	return e.fetchWindow(ctx, client, bundle, w, cfg, cacheDir)
+	return e.fetchWindow(ctx, port, bundle, w, cfg, cacheDir)
 }
 
 func cacheDirectory(cfg config.LLMConfig) string {
@@ -642,111 +652,30 @@ func cacheDirectory(cfg config.LLMConfig) string {
 	return filepath.Join(cfg.CacheDir, cacheNamespace)
 }
 
-func (e *Engine) fetchWindow(ctx context.Context, client *http.Client, bundle Bundle, w window, cfg config.LLMConfig, cacheDir string) fetchedWindow {
-	payload, payloadValue, err := buildPayload(w, cfg)
-	if err != nil {
-		return fetchedWindow{index: w.Index, err: err, kind: windowErrorFatal}
+func (e *Engine) fetchWindow(ctx context.Context, port chatPort, bundle Bundle, w window, cfg config.LLMConfig, cacheDir string) fetchedWindow {
+	question := llmQuestion[[]Group]{
+		source:      bundle.Fingerprint,
+		prompt:      prompt,
+		schemaName:  "subtitle_mapping",
+		schema:      schemaJSON,
+		view:        w.view(),
+		cachePrefix: fmt.Sprintf("%03d-", w.Index),
+		recordIndex: w.Index,
+		validate: func(content json.RawMessage) ([]Group, error) {
+			_, _, err := validateResponse(content, w, MaxDistanceMS)
+			return nil, err
+		},
 	}
-	requestHash, err := requestDigest(bundle.Fingerprint, strings.TrimRight(cfg.BaseURL, "/"), payloadValue, cfg)
-	if err != nil {
-		return fetchedWindow{index: w.Index, err: err, kind: windowErrorFatal}
+	call := askModel(ctx, question, cfg, cacheDir, port)
+	return fetchedWindow{
+		index:      w.Index,
+		record:     call.Record,
+		accounting: call.Accounting,
+		err:        call.Err,
+		kind:       windowErrorKindOf(call.Kind),
+		corruption: call.Corruption,
+		retries:    call.Retries,
 	}
-	key := cacheKey(requestHash)
-	path := ""
-	corruptPath := ""
-	var corruptErr error
-	if cacheDir != "" {
-		path = filepath.Join(cacheDir, fmt.Sprintf("%03d-%s.json", w.Index, key[:16]))
-		record, err := readCacheRecord(path, requestHash)
-		if err != nil {
-			var corrupt *cacheCorruptError
-			if errors.As(err, &corrupt) {
-				corruptPath, corruptErr = path, corrupt.cause
-				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					return fetchedWindow{index: w.Index, err: fmt.Errorf("remove corrupt alignment cache %q: %w", filepath.Base(path), removeErr), kind: windowErrorCacheIO}
-				}
-			} else {
-				return fetchedWindow{index: w.Index, err: fmt.Errorf("read alignment cache %q: %w", filepath.Base(path), err), kind: windowErrorCacheIO}
-			}
-		} else if record != nil {
-			if _, _, validationErr := validateResponse(record.Response, w, MaxDistanceMS); validationErr != nil {
-				corruptPath, corruptErr = path, validationErr
-				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					return fetchedWindow{index: w.Index, err: fmt.Errorf("remove corrupt alignment cache %q: %w", filepath.Base(path), removeErr), kind: windowErrorCacheIO}
-				}
-			} else {
-				record.CacheHit = true
-				touchCacheRecord(ctx, path)
-				return fetchedWindow{index: w.Index, record: record, cached: true}
-			}
-		}
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fetchedWindow{index: w.Index, err: err, kind: windowErrorFatal}
-	}
-	apiKey := resolveAPIKey(cfg)
-	endpoint := strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions"
-
-	record := &cacheRecord{RequestHash: requestHash, Index: w.Index, Request: body}
-	result := fetchedWindow{index: w.Index, record: record, corruptPath: corruptPath, corruptErr: corruptErr}
-	var lastErr error
-	for attempt := 0; attempt <= cfg.Retries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			result.err = err
-			result.kind = windowErrorContext
-			return result
-		}
-		result.requests++
-		// Every retry sends the current request body again; a malformed body
-		// (non-JSON or structurally invalid) is a retryable window failure.
-		attempt, retryable, err := e.requestWindow(ctx, client, endpoint, apiKey, body, w)
-		if attempt == nil && !retryable && err != nil {
-			// Request creation failure (bad endpoint, invalid URL) is fatal, not degradable.
-			result.err = err
-			result.kind = windowErrorFatal
-			return result
-		}
-		if attempt == nil {
-			attempt = &attemptRecord{}
-		}
-		record.Attempts = append(record.Attempts, *attempt)
-		if err == nil {
-			response := attempt.Content
-			record.Response = json.RawMessage(response)
-			if path != "" {
-				if writeErr := writeCacheRecord(path, record); writeErr != nil {
-					result.err = fmt.Errorf("write alignment cache %q: %w", filepath.Base(path), writeErr)
-					result.kind = windowErrorCacheIO
-					return result
-				}
-			}
-			return result
-		}
-		if ctx.Err() != nil {
-			result.err = ctx.Err()
-			result.kind = windowErrorContext
-			return result
-		}
-		redacted := redactError(err.Error(), apiKey)
-		record.Attempts[len(record.Attempts)-1].Error = redacted
-		if retryable {
-			result.retries = append(result.retries, redacted)
-		}
-		lastErr = err
-		if !retryable {
-			break
-		}
-	}
-	if ctx.Err() != nil {
-		result.err = ctx.Err()
-		result.kind = windowErrorContext
-	} else {
-		result.err = lastErr
-		result.kind = windowErrorDegradable
-	}
-	return result
 }
 
 // buildPayload builds the OpenAI-compatible request and a canonical value used
@@ -893,18 +822,6 @@ func writeCacheRecord(path string, record *cacheRecord) error {
 		return err
 	}
 	return os.Rename(tempName, path)
-}
-
-// requestWindow performs one HTTP attempt and validates the response envelope.
-func (e *Engine) requestWindow(ctx context.Context, client *http.Client, endpoint, apiKey string, body []byte, w window) (*attemptRecord, bool, error) {
-	attempt, retryable, err := postChat(ctx, client, endpoint, apiKey, body)
-	if err != nil {
-		return attempt, retryable, err
-	}
-	if _, _, err := validateResponse(json.RawMessage(attempt.Content), w, MaxDistanceMS); err != nil {
-		return attempt, true, err
-	}
-	return attempt, false, nil
 }
 
 // postChat performs one HTTP attempt and checks the chat completion envelope.

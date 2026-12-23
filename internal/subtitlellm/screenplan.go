@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -168,14 +166,15 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 		audit.Rejected = nil
 		return nil, audit
 	}
-	client := e.clientFor(cfg)
+	port := e.chatPortFor(cfg)
 	workers := max(cfg.Workers, 1)
 	type batch struct {
-		groups []int
-		plans  map[int][]ScreenText
-		sent   int
-		cached bool
-		err    error
+		groups     []int
+		plans      map[int][]ScreenText
+		sent       int
+		cached     bool
+		corruption *cacheCorruption
+		err        error
 	}
 	size := min(screenPlanBatch, (len(candidates)+workers-1)/workers)
 	var batches []*batch
@@ -199,7 +198,12 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 						zap.Int("groups", len(b.groups)), zap.Error(b.err), logger.PanicStack(b.err))
 				}
 			}()
-			b.plans, b.sent, b.cached, b.err = e.requestScreenPlanBatch(ctx, client, bundle, groups, en, zh, b.groups, cfg, cacheDir)
+			call := e.requestScreenPlanBatch(ctx, port, bundle, groups, en, zh, b.groups, cfg, cacheDir)
+			b.plans = call.Value
+			b.sent = call.Accounting.Requests
+			b.cached = call.Accounting.CacheHits > 0
+			b.corruption = call.Corruption
+			b.err = call.Err
 		}(b)
 	}
 	wg.Wait()
@@ -208,6 +212,9 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 		audit.Requests += b.sent
 		if b.cached {
 			audit.CacheHits++
+		}
+		if b.corruption != nil {
+			audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 		}
 		if b.err != nil {
 			audit.Rejected["request_failed"]++
@@ -234,7 +241,7 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 	// A plan the resolver rejects would fall back to the deterministic rules at
 	// render time. Ask once more with the reason first; a retry that also fails
 	// keeps the original plan, so the renderer still records its rejection.
-	plans = e.retryScreenPlans(ctx, client, bundle, groups, en, zh, plans, cfg, cacheDir, audit)
+	plans = e.retryScreenPlans(ctx, port, bundle, groups, en, zh, plans, cfg, cacheDir, audit)
 	if len(audit.Rejected) == 0 {
 		audit.Rejected = nil
 	}
@@ -256,7 +263,7 @@ type planRejection struct {
 // A recovered plan replaces the original; a plan the follow-up does not fix
 // stays as it was, so the renderer still records its rejection. A failed
 // follow-up request never fails the merge.
-func (e *Engine) retryScreenPlans(ctx context.Context, client *http.Client, bundle Bundle, groups []Group, en, zh map[int]Cue, plans []ScreenPlan, cfg config.LLMConfig, cacheDir string, audit *ScreenPlanAudit) []ScreenPlan {
+func (e *Engine) retryScreenPlans(ctx context.Context, port chatPort, bundle Bundle, groups []Group, en, zh map[int]Cue, plans []ScreenPlan, cfg config.LLMConfig, cacheDir string, audit *ScreenPlanAudit) []ScreenPlan {
 	geometry := planGeometry{enChars: cfg.EnChars, zhChars: cfg.ZhChars}
 	byKey := make(map[string]int, len(groups))
 	for i, group := range groups {
@@ -281,11 +288,12 @@ func (e *Engine) retryScreenPlans(ctx context.Context, client *http.Client, bund
 	workers := max(cfg.Workers, 1)
 	size := min(screenPlanBatch, (len(rejected)+workers-1)/workers)
 	type batch struct {
-		items  []*planRejection
-		plans  map[int][]ScreenText
-		sent   int
-		cached bool
-		err    error
+		items      []*planRejection
+		plans      map[int][]ScreenText
+		sent       int
+		cached     bool
+		corruption *cacheCorruption
+		err        error
 	}
 	var batches []*batch
 	for start := 0; start < len(rejected); start += size {
@@ -307,7 +315,12 @@ func (e *Engine) retryScreenPlans(ctx context.Context, client *http.Client, bund
 						zap.Int("groups", len(b.items)), zap.Error(b.err), logger.PanicStack(b.err))
 				}
 			}()
-			b.plans, b.sent, b.cached, b.err = e.requestScreenPlanRetry(ctx, client, bundle, groups, en, zh, b.items, cfg, cacheDir)
+			call := e.requestScreenPlanRetry(ctx, port, bundle, groups, en, zh, b.items, cfg, cacheDir)
+			b.plans = call.Value
+			b.sent = call.Accounting.Requests
+			b.cached = call.Accounting.CacheHits > 0
+			b.corruption = call.Corruption
+			b.err = call.Err
 		}(b)
 	}
 	wg.Wait()
@@ -316,6 +329,9 @@ func (e *Engine) retryScreenPlans(ctx context.Context, client *http.Client, bund
 		audit.Requests += b.sent
 		if b.cached {
 			audit.CacheHits++
+		}
+		if b.corruption != nil {
+			audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 		}
 		if b.err != nil {
 			audit.Failures = append(audit.Failures, redactError(b.err.Error(), resolveAPIKey(cfg)))
@@ -362,7 +378,7 @@ func (e *Engine) retryScreenPlans(ctx context.Context, client *http.Client, bund
 // requestScreenPlanRetry sends one batch of rejected plans back to the model
 // with the reason each one failed. It returns the new screens by group index,
 // the number of HTTP attempts and whether the cache answered.
-func (e *Engine) requestScreenPlanRetry(ctx context.Context, client *http.Client, bundle Bundle, groups []Group, en, zh map[int]Cue, items []*planRejection, cfg config.LLMConfig, cacheDir string) (map[int][]ScreenText, int, bool, error) {
+func (e *Engine) requestScreenPlanRetry(ctx context.Context, port chatPort, bundle Bundle, groups []Group, en, zh map[int]Cue, items []*planRejection, cfg config.LLMConfig, cacheDir string) llmCall[map[int][]ScreenText] {
 	view := struct {
 		EnChars int             `json:"en_chars"`
 		ZhChars int             `json:"zh_chars"`
@@ -378,7 +394,7 @@ func (e *Engine) requestScreenPlanRetry(ctx context.Context, client *http.Client
 		byKey[key] = item.group
 		view.Groups = append(view.Groups, newGroupView(key, group, en, zh, item.plan, item.reason))
 	}
-	return e.sendScreenPlanRequest(ctx, client, bundle, screenPlanRetryPrompt, "screen_plan_retry", "retry", view, byKey, cfg, cacheDir)
+	return sendScreenPlanRequest(ctx, port, bundle, screenPlanRetryPrompt, "screen_plan_retry", "plan-retry-", view, byKey, cfg, cacheDir)
 }
 
 // groupView is one group of a plan request. A retry adds the screens the model
@@ -423,7 +439,7 @@ func newGroupView(key string, group Group, en, zh map[int]Cue, previous ScreenPl
 
 // requestScreenPlanBatch sends one batch of groups and returns the screens by
 // group index, the number of HTTP attempts and whether the cache answered.
-func (e *Engine) requestScreenPlanBatch(ctx context.Context, client *http.Client, bundle Bundle, groups []Group, en, zh map[int]Cue, batch []int, cfg config.LLMConfig, cacheDir string) (map[int][]ScreenText, int, bool, error) {
+func (e *Engine) requestScreenPlanBatch(ctx context.Context, port chatPort, bundle Bundle, groups []Group, en, zh map[int]Cue, batch []int, cfg config.LLMConfig, cacheDir string) llmCall[map[int][]ScreenText] {
 	view := struct {
 		EnChars int             `json:"en_chars"`
 		ZhChars int             `json:"zh_chars"`
@@ -436,78 +452,25 @@ func (e *Engine) requestScreenPlanBatch(ctx context.Context, client *http.Client
 		byKey[key] = index
 		view.Groups = append(view.Groups, newGroupView(key, group, en, zh, ScreenPlan{}, ""))
 	}
-	return e.sendScreenPlanRequest(ctx, client, bundle, screenPlanPrompt, "screen_plan", "", view, byKey, cfg, cacheDir)
+	return sendScreenPlanRequest(ctx, port, bundle, screenPlanPrompt, "screen_plan", "plan-", view, byKey, cfg, cacheDir)
 }
 
-// sendScreenPlanRequest posts one screen-plan request, answering from the cache
-// when the exact request was made before. suffix distinguishes follow-up
-// requests from first ones in the cache file name.
-func (e *Engine) sendScreenPlanRequest(ctx context.Context, client *http.Client, bundle Bundle, prompt, schemaName, suffix string, view any, byKey map[string]int, cfg config.LLMConfig, cacheDir string) (map[int][]ScreenText, int, bool, error) {
-	user, err := json.Marshal(view)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	payload, value, err := chatPayload(cfg, prompt, string(user), schemaName, screenPlanSchema)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	requestHash, err := requestDigest(bundle.Fingerprint, base, value, cfg)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	path := ""
-	if cacheDir != "" {
-		name := "plan-"
-		if suffix != "" {
-			name = "plan-" + suffix + "-"
-		}
-		path = filepath.Join(cacheDir, name+cacheKey(requestHash)[:16]+".json")
-		// An unreadable or invalid record is asked again and then replaced.
-		if record, err := readCacheRecord(path, requestHash); err == nil && record != nil {
-			if plans, err := validateScreenPlanResponse(record.Response, byKey); err == nil {
-				touchCacheRecord(ctx, path)
-				return plans, 0, true, nil
-			}
-		}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	apiKey := resolveAPIKey(cfg)
-	record := &cacheRecord{RequestHash: requestHash, Request: body}
-	sent := 0
-	var lastErr error
-	for attempt := 0; attempt <= cfg.Retries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, sent, false, err
-		}
-		sent++
-		result, retryable, err := postChat(ctx, client, base+"/chat/completions", apiKey, body)
-		if err == nil {
-			plans, invalid := validateScreenPlanResponse(json.RawMessage(result.Content), byKey)
-			if invalid == nil {
-				record.Attempts = append(record.Attempts, *result)
-				record.Response = json.RawMessage(result.Content)
-				if path != "" {
-					// The plans stay valid when the cache cannot be written.
-					_ = writeCacheRecord(path, record)
-				}
-				return plans, sent, false, nil
-			}
-			err, retryable = invalid, true
-		}
-		if result != nil {
-			result.Error = redactError(err.Error(), apiKey)
-			record.Attempts = append(record.Attempts, *result)
-		}
-		lastErr = err
-		if !retryable {
-			break
-		}
-	}
-	return nil, sent, false, fmt.Errorf("screen plan: %w", lastErr)
+// sendScreenPlanRequest asks the model one screen-plan question, answering from
+// the cache when the exact request was made before. prefix distinguishes
+// follow-up plan requests from first ones in the cache file name.
+func sendScreenPlanRequest(ctx context.Context, port chatPort, bundle Bundle, prompt, schemaName, prefix string, view any, byKey map[string]int, cfg config.LLMConfig, cacheDir string) llmCall[map[int][]ScreenText] {
+	return askModel(ctx, llmQuestion[map[int][]ScreenText]{
+		source:      bundle.Fingerprint,
+		prompt:      prompt,
+		schemaName:  schemaName,
+		schema:      screenPlanSchema,
+		view:        view,
+		cachePrefix: prefix,
+		errorPrefix: "screen plan",
+		validate: func(content json.RawMessage) (map[int][]ScreenText, error) {
+			return validateScreenPlanResponse(content, byKey)
+		},
+	}, cfg, cacheDir, port)
 }
 
 // validateScreenPlanResponse accepts only plans for groups of this batch. A

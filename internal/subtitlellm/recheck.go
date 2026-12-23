@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,7 +239,7 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 		return nil, audit, 0, 0
 	}
 
-	client := e.clientFor(cfg)
+	port := e.chatPortFor(cfg)
 
 	workers := max(cfg.Workers, 1)
 	size := max(1, min(semanticRecheckBatch, (len(candidates)+workers-1)/workers))
@@ -257,6 +255,7 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 		rechecks     map[int]SemanticRecheck
 		sent         int
 		cached       bool
+		corruption   *cacheCorruption
 		skipped      bool
 		err          error
 	}
@@ -324,7 +323,23 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 				b.skipped = true
 				return
 			}
-			b.rechecks, b.sent, b.cached, b.err = e.sendSemanticRecheckRequest(ctx, client, bundle, b.view, b.byKey, b.enInfosByKey, b.zhInfosByKey, cfg, cacheDir)
+			call := askModel(ctx, llmQuestion[map[int]SemanticRecheck]{
+				source:      bundle.Fingerprint,
+				prompt:      semanticRecheckPrompt,
+				schemaName:  "semantic_recheck",
+				schema:      semanticRecheckSchema,
+				view:        b.view,
+				cachePrefix: "recheck-",
+				errorPrefix: "semantic recheck",
+				validate: func(content json.RawMessage) (map[int]SemanticRecheck, error) {
+					return validateSemanticRecheckResponse(content, b.byKey, b.enInfosByKey, b.zhInfosByKey)
+				},
+			}, cfg, cacheDir, port)
+			b.rechecks = call.Value
+			b.sent = call.Accounting.Requests
+			b.cached = call.Accounting.CacheHits > 0
+			b.corruption = call.Corruption
+			b.err = call.Err
 		}(b)
 	}
 	wg.Wait()
@@ -339,6 +354,9 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 		requests += b.sent
 		if b.cached {
 			hits++
+		}
+		if b.corruption != nil {
+			audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 		}
 		if b.err != nil {
 			audit.Failures = append(audit.Failures, redactError(b.err.Error(), resolveAPIKey(cfg)))
@@ -367,78 +385,6 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 	})
 
 	return results, audit, requests, hits
-}
-
-func (e *Engine) sendSemanticRecheckRequest(
-	ctx context.Context,
-	client *http.Client,
-	bundle Bundle,
-	view any,
-	byKey map[string]int,
-	enInfosByKey map[string][]recheckLineInfo,
-	zhInfosByKey map[string][]recheckLineInfo,
-	cfg config.LLMConfig,
-	cacheDir string,
-) (map[int]SemanticRecheck, int, bool, error) {
-	user, err := json.Marshal(view)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	payload, value, err := chatPayload(cfg, semanticRecheckPrompt, string(user), "semantic_recheck", semanticRecheckSchema)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	requestHash, err := requestDigest(bundle.Fingerprint, base, value, cfg)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	path := ""
-	if cacheDir != "" {
-		path = filepath.Join(cacheDir, "recheck-"+cacheKey(requestHash)[:16]+".json")
-		if record, err := readCacheRecord(path, requestHash); err == nil && record != nil {
-			if rechecks, err := validateSemanticRecheckResponse(record.Response, byKey, enInfosByKey, zhInfosByKey); err == nil {
-				touchCacheRecord(ctx, path)
-				return rechecks, 0, true, nil
-			}
-		}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	apiKey := resolveAPIKey(cfg)
-	record := &cacheRecord{RequestHash: requestHash, Request: body}
-	sent := 0
-	var lastErr error
-	for attempt := 0; attempt <= cfg.Retries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, sent, false, err
-		}
-		sent++
-		result, retryable, err := postChat(ctx, client, base+"/chat/completions", apiKey, body)
-		if err == nil {
-			rechecks, invalid := validateSemanticRecheckResponse(json.RawMessage(result.Content), byKey, enInfosByKey, zhInfosByKey)
-			if invalid == nil {
-				record.Attempts = append(record.Attempts, *result)
-				record.Response = json.RawMessage(result.Content)
-				if path != "" {
-					_ = writeCacheRecord(path, record)
-				}
-				return rechecks, sent, false, nil
-			}
-			err, retryable = invalid, true
-		}
-		if result != nil {
-			result.Error = redactError(err.Error(), apiKey)
-			record.Attempts = append(record.Attempts, *result)
-		}
-		lastErr = err
-		if !retryable {
-			break
-		}
-	}
-	return nil, sent, false, fmt.Errorf("semantic recheck: %w", lastErr)
 }
 
 func validateSemanticRecheckResponse(

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -100,7 +98,7 @@ func collectSplitChecks(bundle Bundle, groups []Group, cfg config.LLMConfig, kno
 // fatal: an unanswered question keeps the Chinese text whole.
 func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group, cfg config.LLMConfig, cacheDir string) ([]SplitCheck, *SplitCheckAudit, int, int) {
 	audit := &SplitCheckAudit{}
-	client := e.clientFor(cfg)
+	port := e.chatPortFor(cfg)
 	var known []SplitCheck
 	asked := map[string]bool{}
 	requests, hits := 0, 0
@@ -125,11 +123,12 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 		workers := max(cfg.Workers, 1)
 		size := min(splitCheckBatch, (len(questions)+workers-1)/workers)
 		type batch struct {
-			items   []SplitCheck
-			answers map[int]bool
-			sent    int
-			cached  bool
-			err     error
+			items      []SplitCheck
+			answers    map[int]bool
+			sent       int
+			cached     bool
+			corruption *cacheCorruption
+			err        error
 		}
 		var batches []*batch
 		for start := 0; start < len(questions); start += size {
@@ -152,7 +151,12 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 							zap.Int("questions", len(b.items)), zap.Error(b.err), logger.PanicStack(b.err))
 					}
 				}()
-				b.answers, b.sent, b.cached, b.err = e.requestSplitChecks(ctx, client, bundle, b.items, cfg, cacheDir)
+				call := e.requestSplitChecks(ctx, port, bundle, b.items, cfg, cacheDir)
+				b.answers = call.Value
+				b.sent = call.Accounting.Requests
+				b.cached = call.Accounting.CacheHits > 0
+				b.corruption = call.Corruption
+				b.err = call.Err
 			}(b)
 		}
 		wg.Wait()
@@ -160,6 +164,9 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 			requests += b.sent
 			if b.cached {
 				hits++
+			}
+			if b.corruption != nil {
+				audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 			}
 			if b.err != nil {
 				audit.Failures = append(audit.Failures, redactError(b.err.Error(), resolveAPIKey(cfg)))
@@ -181,9 +188,9 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 	return known, audit, requests, hits
 }
 
-// requestSplitChecks sends one batch of questions and returns the answers by
-// item position, the number of HTTP attempts, and whether the cache answered.
-func (e *Engine) requestSplitChecks(ctx context.Context, client *http.Client, bundle Bundle, items []SplitCheck, cfg config.LLMConfig, cacheDir string) (map[int]bool, int, bool, error) {
+// requestSplitChecks asks the model one batch of order questions, answering
+// from the cache when the exact request was made before.
+func (e *Engine) requestSplitChecks(ctx context.Context, port chatPort, bundle Bundle, items []SplitCheck, cfg config.LLMConfig, cacheDir string) llmCall[map[int]bool] {
 	type question struct {
 		ID int      `json:"id"`
 		ZH []string `json:"zh"`
@@ -195,67 +202,18 @@ func (e *Engine) requestSplitChecks(ctx context.Context, client *http.Client, bu
 	for i, item := range items {
 		view.Items = append(view.Items, question{ID: i, ZH: item.ZH, EN: item.EN})
 	}
-	user, err := json.Marshal(view)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	payload, value, err := chatPayload(cfg, splitCheckPrompt, string(user), "split_check", splitCheckSchema)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	requestHash, err := requestDigest(bundle.Fingerprint, base, value, cfg)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	path := ""
-	if cacheDir != "" {
-		path = filepath.Join(cacheDir, "split-"+cacheKey(requestHash)[:16]+".json")
-		// An unreadable or invalid record is asked again and then replaced.
-		if record, err := readCacheRecord(path, requestHash); err == nil && record != nil {
-			if answers, err := validateSplitCheckResponse(record.Response, len(items)); err == nil {
-				touchCacheRecord(ctx, path)
-				return answers, 0, true, nil
-			}
-		}
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	apiKey := resolveAPIKey(cfg)
-	record := &cacheRecord{RequestHash: requestHash, Request: body}
-	sent := 0
-	var lastErr error
-	for attempt := 0; attempt <= cfg.Retries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, sent, false, err
-		}
-		sent++
-		result, retryable, err := postChat(ctx, client, base+"/chat/completions", apiKey, body)
-		if err == nil {
-			answers, invalid := validateSplitCheckResponse(json.RawMessage(result.Content), len(items))
-			if invalid == nil {
-				record.Attempts = append(record.Attempts, *result)
-				record.Response = json.RawMessage(result.Content)
-				if path != "" {
-					// The answers stay valid when the cache cannot be written.
-					_ = writeCacheRecord(path, record)
-				}
-				return answers, sent, false, nil
-			}
-			err, retryable = invalid, true
-		}
-		if result != nil {
-			result.Error = redactError(err.Error(), apiKey)
-			record.Attempts = append(record.Attempts, *result)
-		}
-		lastErr = err
-		if !retryable {
-			break
-		}
-	}
-	return nil, sent, false, fmt.Errorf("split check: %w", lastErr)
+	return askModel(ctx, llmQuestion[map[int]bool]{
+		source:      bundle.Fingerprint,
+		prompt:      splitCheckPrompt,
+		schemaName:  "split_check",
+		schema:      splitCheckSchema,
+		view:        view,
+		cachePrefix: "split-",
+		errorPrefix: "split check",
+		validate: func(content json.RawMessage) (map[int]bool, error) {
+			return validateSplitCheckResponse(content, len(items))
+		},
+	}, cfg, cacheDir, port)
 }
 
 // validateSplitCheckResponse requires exactly one boolean answer per item.
