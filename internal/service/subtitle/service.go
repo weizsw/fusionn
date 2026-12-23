@@ -168,7 +168,7 @@ func (s *Service) ProcessMedia(ctx context.Context, params MediaParams) (err err
 	}
 
 	if pctx.EnglishSubPath != "" && pctx.ChineseSubPath != "" {
-		mergeJob := newMergeJob(pctx, logger.RequestID(ctx))
+		mergeJob := newMergeJob(pctx, logger.RequestID(ctx), "")
 
 		stage = "enqueue"
 		if err := s.mergeQueue.Enqueue(mergeJob); err != nil {
@@ -192,25 +192,23 @@ func (s *Service) ProcessMedia(ctx context.Context, params MediaParams) (err err
 // This enqueues a merge job with the provided subtitle paths. The merge job
 // keeps its own new Job ID; parentJobID is recorded for correlation only.
 func (s *Service) ProcessWithSubtitles(ctx context.Context, videoPath, engSubPath, chsSubPath, parentJobID string) error {
-	// Generate job ID
 	jobID := uuid.New().String()
 	ctx = logger.WithJobID(ctx, jobID)
 	if parentJobID != "" {
 		ctx = logger.WithParentJobID(ctx, parentJobID)
 	}
 
-	// Enqueue merge job
-	mergeJob := &queue.MergeJob{
+	// A callback has no analyze context or probe info: the merge stage probes
+	// for itself, and all inputs belong to the caller.
+	mergeJob := newMergeJob(&ProcessingContext{
 		JobID:            jobID,
-		ParentJobID:      parentJobID,
-		RequestID:        logger.RequestID(ctx),
 		VideoPath:        videoPath,
-		EnglishPath:      engSubPath,
-		ChinesePath:      chsSubPath,
+		EnglishSubPath:   engSubPath,
+		ChineseSubPath:   chsSubPath,
 		MediaTitle:       videoPath,
 		MediaType:        MediaTypeCallback,
 		ChineseSubSource: ChineseSourceTranslated,
-	}
+	}, logger.RequestID(ctx), parentJobID)
 
 	if err := s.mergeQueue.Enqueue(mergeJob); err != nil {
 		return err
@@ -261,11 +259,14 @@ func (s *Service) GetMergePipeline() *Pipeline {
 	return s.currentPipelines().mergePipeline
 }
 
-// newMergeJob maps a finished analyze stage onto the merge job that carries it
-// across the queue. It is the only place that performs this mapping.
-func newMergeJob(pctx *ProcessingContext, requestID string) *queue.MergeJob {
+// newMergeJob is the single constructor for a queued merge job. It accepts an
+// analyze-stage context (including probe metadata) or a callback request; a
+// callback has no probe info and leaves the probe fields empty so the merge
+// stage probes for itself.
+func newMergeJob(pctx *ProcessingContext, requestID, parentJobID string) *queue.MergeJob {
 	job := &queue.MergeJob{
 		JobID:            pctx.JobID,
+		ParentJobID:      parentJobID,
 		RequestID:        requestID,
 		VideoPath:        pctx.VideoPath,
 		EnglishPath:      pctx.EnglishSubPath,

@@ -529,7 +529,7 @@ func TestMergeJobProbeRoundTrip(t *testing.T) {
 		},
 	}
 
-	job := newMergeJob(pctx, "req-probe")
+	job := newMergeJob(pctx, "req-probe", "")
 	if !job.HasProbe || job.VideoWidth != 1920 || job.VideoHeight != 800 || !job.HasAudioStream || job.AudioStreamIndex != 3 || job.AudioChannelLayout != "5.1(side)" {
 		t.Fatalf("unexpected job probe fields: %+v", job)
 	}

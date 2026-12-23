@@ -122,7 +122,7 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 			},
 		},
 	}
-	job := newMergeJob(pctx, "req-1")
+	job := newMergeJob(pctx, "req-1", "")
 
 	// ParentJobID belongs to the callback path.
 	excluded := map[string]bool{
@@ -159,8 +159,9 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 	}
 }
 
-// The translation callback has no analyze context and keeps building its job
-// directly, with the same observable values and without conversion.
+// The translation callback has no analyze context; the shared merge-job
+// constructor leaves probe fields empty so the merge stage probes for itself,
+// with the same observable values and without conversion.
 func TestProcessWithSubtitlesJobValuesUnchanged(t *testing.T) {
 	q, jobs := captureMergeJobs(t)
 	service := newStubService(t, q, stubAnalyzingProcessor{})
@@ -187,6 +188,9 @@ func TestProcessWithSubtitlesJobValuesUnchanged(t *testing.T) {
 	}
 	if job.NeedsConversion {
 		t.Error("callback job must not request conversion")
+	}
+	if job.HasProbe || job.HasAudioStream || job.VideoWidth != 0 || job.VideoHeight != 0 {
+		t.Errorf("callback job should carry no probe info: %+v", job)
 	}
 }
 
