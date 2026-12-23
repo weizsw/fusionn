@@ -18,10 +18,6 @@ import (
 // explicit positions across process boundaries.
 const HeaderMarker = "; fusionn-llm-styled"
 
-// MetadataLLMStyled is the ProcessingContext.Metadata key set by the pipeline
-// when the native renderer produced the merged subtitle.
-const MetadataLLMStyled = "llm_styled"
-
 // Rendering strategies. They mirror the prototype's build_blocks names so the
 // event audit remains comparable.
 const (
