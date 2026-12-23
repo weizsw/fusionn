@@ -93,7 +93,7 @@ func WordAlignmentCuesFor(bundle Bundle, cfg config.LLMConfig, plans []ScreenPla
 	planned := midCuePlanCues(bundle, plans)
 	zh2Lines := make(map[int]bool)
 	for _, z := range bundle.ZH {
-		if !z.MultiSpeaker && len(sourceLines(z.Plain)) == 2 {
+		if !cueRoleOf(z).Multi && len(sourceLines(z.Plain)) == 2 {
 			zh2Lines[z.ID] = true
 		}
 	}
@@ -107,7 +107,7 @@ func WordAlignmentCuesFor(bundle Bundle, cfg config.LLMConfig, plans []ScreenPla
 			result = append(result, cue)
 			continue
 		}
-		if cue.MultiSpeaker {
+		if cueRoleOf(cue).Multi {
 			continue
 		}
 		if roundCentiseconds(cue.End)-roundCentiseconds(cue.Start) >= 2*minFallbackFragmentMS && len(textOptions(cue.Display, cue.Plain, cfg.EnChars, "en")) > 0 {
@@ -151,16 +151,6 @@ type displayPlan struct {
 
 func displayKey(group int, ids []int, top bool) string {
 	return fmt.Sprintf("%d:%v:%t", group, ids, top)
-}
-
-func cueSpeakerLines(lines []string) int {
-	count := 0
-	for _, l := range lines {
-		if startsWithDash(l) {
-			count++
-		}
-	}
-	return count
 }
 
 // sourceLines splits source text into meaningful trimmed lines, ignoring
@@ -303,11 +293,12 @@ func speakerLines(es []Cue, z Cue, cfg config.LLMConfig, checks *splitChecks) []
 	}
 	english := make([]string, len(es))
 	for i, cue := range es {
-		if cue.MultiSpeaker || countedLength(cue.Display) > cfg.EnChars || !startsWithDash(lines[i]) {
+		if cueRoleOf(cue).Multi || countedLength(cue.Display) > cfg.EnChars || !lineIsSpeaker(lines[i]) {
 			return nil
 		}
 		english[i] = cue.Display
-		lines[i] = strings.TrimSpace(strings.TrimLeft(lines[i], speakerMarks))
+		rest, _ := speakerMarkText(lines[i])
+		lines[i] = strings.TrimSpace(rest)
 		if lines[i] == "" {
 			return nil
 		}
@@ -371,11 +362,9 @@ func splitLongBlocks(blocks []block, en, zh map[int]Cue, cfg config.LLMConfig, w
 				isProtected := false
 				isRoleFragment := (english && b.enSeparatedRole) || (!english && b.zhSeparatedRole)
 				for _, cue := range cuesFor(index, ids) {
-					if cue.MultiSpeaker {
-						if isRoleFragment {
-							if cueSpeakerLines(sourceLines(text)) < 2 {
-								continue
-							}
+					if cueRoleOf(cue).Multi {
+						if isRoleFragment && cueSpeakerCount(sourceLines(text)) < 2 {
+							continue
 						}
 						isProtected = true
 						break

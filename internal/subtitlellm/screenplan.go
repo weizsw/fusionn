@@ -92,10 +92,8 @@ func screenPlanCandidate(group Group, own []block, en, zh map[int]Cue, cfg confi
 		return false
 	}
 	for _, cue := range append(cuesFor(en, group.ENIDs), cuesFor(zh, group.ZHIDs)...) {
-		if cueIsLyric(cue) {
-			return false
-		}
-		if _, _, isMixed := cueIsMixedLyric(cue); isMixed {
+		switch cueRoleOf(cue).Kind {
+		case RoleLyric, RoleMixedLyric:
 			return false
 		}
 	}

@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 const (
@@ -360,16 +359,11 @@ var (
 	assLegacyAlign   = regexp.MustCompile(`\\a(1[01]|[1-9])(?:\D|$)`)
 	assPosition      = regexp.MustCompile(`\\pos\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)`)
 
-	// Python's \s matches Unicode whitespace (including U+3000), unlike Go's.
-	speakerLine = regexp.MustCompile(`^[\t\n\v\f\r \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*[-–—]`)
-	hanText     = regexp.MustCompile(`[\x{3400}-\x{9fff}]`)
+	hanText = regexp.MustCompile(`[\x{3400}-\x{9fff}]`)
 )
 
 // buildCue derives plain/display/native placement from a raw cue exactly like
 // the prototype read_track function.
-// speakerMarks are the dashes that open a speaker's line.
-const speakerMarks = "-－–—"
-
 // cleanLine is the subtitle cleanup applied before alignment. Any run of
 // spaces (including full-width spaces) becomes one half-width space, and a
 // leading speaker dash becomes "- ". Other characters stay unchanged.
@@ -380,25 +374,6 @@ func cleanLine(line string) string {
 		return line
 	}
 	return "- " + rest
-}
-
-// speakerMarkText reports whether a line starts a speaker turn and returns the
-// text after the mark. A mark is a leading dash, an optional space, and then
-// text that is neither another dash nor a digit: "--", "——" and "-5" are text,
-// not speakers. One definition keeps the loader, the plan matcher and the
-// display rule in agreement.
-func speakerMarkText(line string) (string, bool) {
-	line = strings.TrimLeft(line, " \t")
-	mark, size := utf8.DecodeRuneInString(line)
-	if line == "" || !strings.ContainsRune(speakerMarks, mark) {
-		return line, false
-	}
-	rest := strings.TrimPrefix(line[size:], " ")
-	next, _ := utf8.DecodeRuneInString(rest)
-	if rest == "" || strings.ContainsRune(speakerMarks, next) || unicode.IsDigit(next) {
-		return line, false
-	}
-	return rest, true
 }
 
 func buildCue(id int, cue rawCue, style styleInfo, playResX, playResY float64) Cue {
@@ -442,13 +417,7 @@ func buildCue(id int, cue rawCue, style styleInfo, playResX, playResY float64) C
 		}
 	}
 	plain = strings.Join(lines, "\n")
-	speakers := 0
-	for _, line := range lines {
-		if speakerLine.MatchString(line) {
-			speakers++
-		}
-	}
-	multi := speakers >= 2
+	multi := cueSpeakerCount(lines) >= 2
 	display := strings.TrimSpace(strings.Join(lines, " "))
 
 	var changes []string

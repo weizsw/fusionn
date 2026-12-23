@@ -44,35 +44,26 @@ func recheckGroupKey(enIDs, zhIDs []int) string {
 	return "en=" + joinIDs(enIDs) + ";zh=" + joinIDs(zhIDs)
 }
 
-func countDashes(c Cue) int {
-	d := 0
-	for _, l := range sourceLines(c.Plain) {
-		if startsWithDash(l) {
-			d++
-		}
-	}
-	return d
-}
-
-func hasInternalDashes(cues []Cue) bool {
+// hasInternalMarks reports whether any cue has a speaker-marked line. It
+// reads the cue role's speaker-line facts.
+func hasInternalMarks(cues []Cue) bool {
 	for _, c := range cues {
-		if countDashes(c) > 0 {
+		if markedSpeakerLines(cueRoleOf(c)) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-func cueHasMixedLyric(cue Cue) bool {
-	_, _, isMixed := cueIsMixedLyric(cue)
-	return isMixed
-}
-
-func cueHasMultiSpeaker(cue Cue) bool {
-	if cue.MultiSpeaker {
-		return true
+// markedSpeakerLines counts the cue's lines that carry a speaker mark.
+func markedSpeakerLines(role cueRole) int {
+	count := 0
+	for _, marked := range role.SpeakerLine {
+		if marked {
+			count++
+		}
 	}
-	return countDashes(cue) >= 2
+	return count
 }
 
 // isAmbiguousGroup detects whether a group has ambiguous multi-speaker or lyric structure.
@@ -89,7 +80,7 @@ func isAmbiguousGroup(group Group, en, zh map[int]Cue) bool {
 	// 1. Explicit mixed lyric within a cue with marked spoken row.
 	hasMixedCue := false
 	for _, cue := range append(append([]Cue{}, es...), zs...) {
-		if cueHasMixedLyric(cue) {
+		if cueRoleOf(cue).Kind == RoleMixedLyric {
 			hasMixedCue = true
 			break
 		}
@@ -101,13 +92,13 @@ func isAmbiguousGroup(group Group, en, zh map[int]Cue) bool {
 	// 2. Multi-speaker evidence.
 	enMultiCount := 0
 	for _, c := range es {
-		if cueHasMultiSpeaker(c) {
+		if cueRoleOf(c).Multi {
 			enMultiCount++
 		}
 	}
 	zhMultiCount := 0
 	for _, c := range zs {
-		if cueHasMultiSpeaker(c) {
+		if cueRoleOf(c).Multi {
 			zhMultiCount++
 		}
 	}
@@ -120,8 +111,8 @@ func isAmbiguousGroup(group Group, en, zh map[int]Cue) bool {
 	// Symmetric turns: both sides have matching explicit multi-speaker dialogue lines with dashes (e.g. 2:2 symmetric),
 	// and neither side is mixed lyric.
 	if enMultiCount == 1 && zhMultiCount == 1 && len(es) == 1 && len(zs) == 1 {
-		enDashes := countDashes(es[0])
-		zhDashes := countDashes(zs[0])
+		enDashes := markedSpeakerLines(cueRoleOf(es[0]))
+		zhDashes := markedSpeakerLines(cueRoleOf(zs[0]))
 		if enDashes == zhDashes && enDashes >= 2 {
 			return false
 		}
@@ -129,8 +120,8 @@ func isAmbiguousGroup(group Group, en, zh map[int]Cue) bool {
 
 	// Clean 1:N pairs where Chinese has 1 two-speaker cue and English has 2 intact single-speaker cues
 	// without internal multi-speaker. These are handled by existing speakerLines / screen plans.
-	if len(zs) == 1 && zhMultiCount == 1 && countDashes(zs[0]) == 2 && len(es) == 2 && enMultiCount == 0 {
-		if !hasInternalDashes(es) {
+	if len(zs) == 1 && zhMultiCount == 1 && markedSpeakerLines(cueRoleOf(zs[0])) == 2 && len(es) == 2 && enMultiCount == 0 {
+		if !hasInternalMarks(es) {
 			return false
 		}
 	}
@@ -179,12 +170,11 @@ func extractGroupLines(cues []Cue, prefix string) ([]recheckLineView, []recheckL
 	var infos []recheckLineInfo
 	idx := 0
 	for _, c := range cues {
-		lines := sourceLines(c.Plain)
-		isCueLyric := cueIsLyric(c)
-		for lineIdx, line := range lines {
+		role := cueRoleOf(c)
+		for lineIdx, line := range role.Lines {
 			ref := fmt.Sprintf("%s%d", prefix, idx)
 			idx++
-			isSong := hasMusicSymbol(line) || (isCueLyric && len(lines) == 1)
+			isSong := role.Lyric[lineIdx]
 			views = append(views, recheckLineView{
 				Ref:    ref,
 				Text:   line,
@@ -562,36 +552,21 @@ func validateSemanticRecheckResponse(
 	return result, nil
 }
 
+// recheckAddsValue reports whether a recheck changes the layout: a song line,
+// an untranslated voice concurrent with translated bottom dialogue, or a
+// confirmed inversion.
 func recheckAddsValue(recheck SemanticRecheck, enMap, zhMap map[string]recheckLineInfo) bool {
 	// 1. Explicit song: any relation has a line that is a song
 	for _, rel := range recheck.Relations {
-		for _, ref := range rel.EN {
-			if enMap[ref].IsLyric {
-				return true
-			}
-		}
-		for _, ref := range rel.ZH {
-			if zhMap[ref].IsLyric {
-				return true
-			}
+		if relationIsLyric(rel, enMap, zhMap) {
+			return true
 		}
 	}
 
 	// 2. Anchored untranslated voice: concurrent with translated bottom dialogue
 	hasTranslatedBottom := false
 	for _, rel := range recheck.Relations {
-		isLyric := false
-		for _, ref := range rel.EN {
-			if enMap[ref].IsLyric {
-				isLyric = true
-			}
-		}
-		for _, ref := range rel.ZH {
-			if zhMap[ref].IsLyric {
-				isLyric = true
-			}
-		}
-		if !isLyric && len(rel.EN) > 0 && len(rel.ZH) > 0 {
+		if !relationIsLyric(rel, enMap, zhMap) && len(rel.EN) > 0 && len(rel.ZH) > 0 {
 			hasTranslatedBottom = true
 			break
 		}
@@ -609,6 +584,23 @@ func recheckAddsValue(recheck SemanticRecheck, enMap, zhMap map[string]recheckLi
 		return true
 	}
 
+	return false
+}
+
+// relationIsLyric reports whether any line of a semantic relation is lyric.
+// Both the value check and the block builder read the lyric role of a line
+// through this one helper.
+func relationIsLyric(rel SemanticRelation, enMap, zhMap map[string]recheckLineInfo) bool {
+	for _, ref := range rel.EN {
+		if enMap[ref].IsLyric {
+			return true
+		}
+	}
+	for _, ref := range rel.ZH {
+		if zhMap[ref].IsLyric {
+			return true
+		}
+	}
 	return false
 }
 
@@ -790,17 +782,7 @@ func buildRecheckBlocks(
 			continue
 		}
 
-		isLyric := false
-		for _, ref := range rel.EN {
-			if enMap[ref].IsLyric {
-				isLyric = true
-			}
-		}
-		for _, ref := range rel.ZH {
-			if zhMap[ref].IsLyric {
-				isLyric = true
-			}
-		}
+		isLyric := relationIsLyric(rel, enMap, zhMap)
 
 		// Collect Chinese text and IDs
 		var zhTexts []string

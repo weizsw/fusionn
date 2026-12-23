@@ -108,16 +108,15 @@ func isTimingDialogue(c Cue) bool {
 	if c.Top {
 		return false
 	}
-	text := strings.TrimSpace(c.Plain)
-	if text == "" || cueIsLyric(c) {
+	if strings.TrimSpace(c.Plain) == "" {
 		return false
 	}
-	runes := []rune(text)
-	closing, ok := closingBrackets[runes[0]]
-	return !ok || len(runes) <= 1 || runes[len(runes)-1] != closing
+	role := cueRoleOf(c)
+	if role.Kind == RoleLyric || role.Wrapped {
+		return false
+	}
+	return true
 }
-
-var closingBrackets = map[rune]rune{'(': ')', '（': '）', '[': ']', '【': '】'}
 
 // pairRestoredByTiming pairs restored one-sided dialogue cues by time overlap.
 // Model groups, including deliberate one-sided rows, are kept as they are.

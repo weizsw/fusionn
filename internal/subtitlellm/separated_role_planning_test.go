@@ -90,9 +90,10 @@ func TestReview6fSeparatedSpeechKeepsLateOrdinaryMerge(t *testing.T) {
 			if symmetric {
 				mixed = zs[0]
 			}
-			_, speech, ok := cueIsMixedLyric(mixed)
-			if !ok || !mixed.MultiSpeaker || len(speech) != 1 || cueSpeakerLines(speech) >= 2 || counterpart.MultiSpeaker || len(sourceLines(counterpart.Plain)) != 2 || utf8.RuneCountInString(counterpart.Display) <= cap {
-				t.Fatalf("fixture must distinguish a multi-source parent from one ordinary speaker, with over-cap two-line translation: mixed=%+v counterpart=%+v speech=%+v", mixed, counterpart, speech)
+			role := cueRoleOf(mixed)
+			speech := role.SpokenLines()
+			if role.Kind != RoleMixedLyric || !mixed.MultiSpeaker || len(sourceLines(speech)) != 1 || cueSpeakerCount(sourceLines(speech)) >= 2 || counterpart.MultiSpeaker || len(sourceLines(counterpart.Plain)) != 2 || utf8.RuneCountInString(counterpart.Display) <= cap {
+				t.Fatalf("fixture must distinguish a multi-source parent from one ordinary speaker, with over-cap two-line translation: mixed=%+v counterpart=%+v speech=%q", mixed, counterpart, speech)
 			}
 			b, m := review939Inputs(t, es, zs, []Group{review939Group([]int{1}, []int{1})})
 			prior := fontWidthMeasurerOverride
@@ -123,7 +124,7 @@ func TestReview6fSeparatedSpeechKeepsLateOrdinaryMerge(t *testing.T) {
 			if symmetric {
 				gotCounterpart, gotSpeech = e.enText, e.zhText
 			}
-			if compactText(gotCounterpart, false) != compactText(counterpart.Display, false) || compactText(gotSpeech, false) != compactText(strings.Join(speech, " "), false) {
+			if compactText(gotCounterpart, false) != compactText(counterpart.Display, false) || compactText(gotSpeech, false) != compactText(speech, false) {
 				t.Errorf("separated role or full translation text changed: %+v", e)
 			}
 			if len(sourceLines(e.enText)) != 1 || len(sourceLines(e.zhText)) != 1 || calls == 0 {

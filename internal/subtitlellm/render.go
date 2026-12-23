@@ -575,79 +575,16 @@ func joinCueLines(text string) string {
 	return strings.Join(sourceLines(text), " ")
 }
 
-func hasMusicSymbol(text string) bool {
-	return strings.ContainsAny(text, "♪♫")
-}
-
-func cueIsMixedLyric(cue Cue) (lyricLines, spokenLines []string, isMixed bool) {
-	lines := sourceLines(cue.Plain)
-	if len(lines) <= 1 {
-		return nil, nil, false
-	}
-	dashCount := 0
-	for _, l := range lines {
-		if startsWithDash(l) {
-			dashCount++
-		}
-	}
-	if !cue.MultiSpeaker && dashCount < 2 && (len(lines) != 2 || !startsWithDash(lines[1])) {
-		return nil, nil, false
-	}
-	var lyrics, spoken []string
-	for _, l := range lines {
-		trimmed := strings.TrimSpace(l)
-		if trimmed == "" {
-			continue
-		}
-		if hasMusicSymbol(trimmed) {
-			lyrics = append(lyrics, l)
-		} else {
-			spoken = append(spoken, l)
-		}
-	}
-	if len(lyrics) > 0 && len(spoken) > 0 {
-		return lyrics, spoken, true
-	}
-	return nil, nil, false
-}
-
-func cueIsLyric(cue Cue) bool {
-	lines := sourceLines(cue.Plain)
-	if len(lines) == 0 {
-		return false
-	}
-	hasMusic := false
-	for _, l := range lines {
-		if hasMusicSymbol(l) {
-			hasMusic = true
-			break
-		}
-	}
-	if !hasMusic {
-		return false
-	}
-	_, _, isMixed := cueIsMixedLyric(cue)
-	return !isMixed
-}
-
 func cuesAreLyrics(cues []Cue) bool {
 	if len(cues) == 0 {
 		return false
 	}
 	for _, cue := range cues {
-		if !cueIsLyric(cue) {
+		if cueRoleOf(cue).Kind != RoleLyric {
 			return false
 		}
 	}
 	return true
-}
-
-func cueHasVisibleSpeakerRows(c Cue) bool {
-	if c.MultiSpeaker || cueHasMixedLyric(c) || countDashes(c) >= 2 {
-		return true
-	}
-	lines := sourceLines(c.Plain)
-	return len(lines) > 1 && startsWithDash(lines[1])
 }
 
 // buildBlocks anchors groups to English timing. Short text can stay joined;
@@ -726,12 +663,12 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 			}
 			if len(es) == 1 && len(zs) == 1 {
 				b := makeGroupBlock(es[0].Start, es[0].End, es, zs, strategyOneToOne)
-				if cueHasVisibleSpeakerRows(es[0]) {
+				if cueRoleOf(es[0]).Multi {
 					text := es[0].Plain
 					b.enText = &text
 					b.enFlattened = true
 				}
-				if cueHasVisibleSpeakerRows(zs[0]) {
+				if cueRoleOf(zs[0]).Multi {
 					text := zs[0].Plain
 					b.zhText = &text
 					b.zhFlattened = true
@@ -813,7 +750,7 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 				var parts []string
 				hasExplicit := false
 				for _, c := range cues {
-					if cueHasVisibleSpeakerRows(c) {
+					if cueRoleOf(c).Multi {
 						hasExplicit = true
 						parts = append(parts, c.Plain)
 					} else {
@@ -856,7 +793,7 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 		}
 		oneSided := func(cue Cue, isEN bool) block {
 			ee, zz := []Cue{}, []Cue{}
-			cueLyric := cueIsLyric(cue)
+			cueLyric := cueRoleOf(cue).Kind == RoleLyric
 			cueTop := top || cueLyric
 			cueAlign := alignment
 			if cueTop && cueAlign < 7 {
@@ -898,7 +835,7 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 			continue
 		}
 		if len(es) == 1 && len(zs) == 1 {
-			if lyrics, spoken, isMixed := cueIsMixedLyric(es[0]); isMixed && !hasMusicSymbol(zs[0].Plain) {
+			if role := cueRoleOf(es[0]); role.Kind == RoleMixedLyric && !hasMusicSymbol(zs[0].Plain) {
 				sStart := zs[0].Start
 				sEnd := es[0].End
 				assStart := roundCentiseconds(sStart)
@@ -910,8 +847,8 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 					floor = nativeDur
 				}
 				if sStart > es[0].Start && sStart < es[0].End && dur >= floor && dur > 0 {
-					lyricText := strings.Join(lyrics, "\n")
-					spokenText := strings.Join(spoken, "\n")
+					lyricText := role.LyricLines()
+					spokenText := role.SpokenLines()
 					zhText := zs[0].Plain
 
 					lyricBlock := block{
@@ -956,7 +893,7 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 					continue
 				}
 			}
-			if lyrics, spoken, isMixed := cueIsMixedLyric(zs[0]); isMixed && !hasMusicSymbol(es[0].Plain) {
+			if role := cueRoleOf(zs[0]); role.Kind == RoleMixedLyric && !hasMusicSymbol(es[0].Plain) {
 				sStart := es[0].Start
 				sEnd := zs[0].End
 				assStart := roundCentiseconds(sStart)
@@ -968,8 +905,8 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 					floor = nativeDur
 				}
 				if sStart > zs[0].Start && sStart < zs[0].End && dur >= floor && dur > 0 {
-					lyricText := strings.Join(lyrics, "\n")
-					spokenText := strings.Join(spoken, "\n")
+					lyricText := role.LyricLines()
+					spokenText := role.SpokenLines()
 					enText := es[0].Plain
 
 					lyricBlock := block{
@@ -1026,7 +963,7 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 		}
 		// A two-speaker Chinese cue that does not fit one line with the joined
 		// English follows the English cues, one speaker line per cue.
-		if len(zs) == 1 && zs[0].MultiSpeaker && len(es) > 1 {
+		if len(zs) == 1 && cueRoleOf(zs[0]).Multi && len(es) > 1 {
 			if lines := speakerLines(es, zs[0], cfg, checks); lines != nil {
 				for i, cue := range es {
 					end := cue.End
@@ -1041,20 +978,20 @@ func buildBlocks(mapping Mapping, en, zh map[int]Cue, cfg config.LLMConfig, word
 				continue
 			}
 		}
-		if len(zs) == 1 && zs[0].MultiSpeaker && enJoinable {
+		if len(zs) == 1 && cueRoleOf(zs[0]).Multi && enJoinable {
 			result = append(result, makeBlock(es[0].Start, maxEnd(es), es, zs, strategyShortJoin))
 			continue
 		}
-		if len(es) == 1 && es[0].MultiSpeaker && zhJoinable {
+		if len(es) == 1 && cueRoleOf(es[0]).Multi && zhJoinable {
 			result = append(result, makeBlock(es[0].Start, es[0].End, es, zs, strategyShortJoin))
 			continue
 		}
 		if len(es) == 1 {
-			if zhJoinable && !es[0].MultiSpeaker {
+			if zhJoinable && !cueRoleOf(es[0]).Multi {
 				result = append(result, makeBlock(es[0].Start, es[0].End, es, zs, strategyOneToOne))
 				continue
 			}
-			if options := textOptions(es[0].Display, es[0].Plain, cfg.EnChars, "en"); len(options) > 0 && !es[0].MultiSpeaker {
+			if options := textOptions(es[0].Display, es[0].Plain, cfg.EnChars, "en"); len(options) > 0 && !cueRoleOf(es[0]).Multi {
 				// The English line must split, so each English part is shown with
 				// Chinese: one part per Chinese cue in confirmed order, or else the
 				// Chinese stays whole over the English parts.
@@ -1123,7 +1060,7 @@ func mergeDialogueCounterpartSlices(slices []block, en, zh map[int]Cue, cfg conf
 		b := slices[i]
 		if len(b.zhIDs) == 1 {
 			zcue := zh[b.zhIDs[0]]
-			if zcue.MultiSpeaker {
+			if cueRoleOf(zcue).Multi {
 				j := i + 1
 				candidateEN := cuesFor(en, b.enIDs)
 				seenEN := make(map[int]bool)
@@ -1167,7 +1104,7 @@ func mergeDialogueCounterpartSlices(slices []block, en, zh map[int]Cue, cfg conf
 		}
 		if len(b.enIDs) == 1 {
 			ecue := en[b.enIDs[0]]
-			if ecue.MultiSpeaker {
+			if cueRoleOf(ecue).Multi {
 				j := i + 1
 				candidateZH := cuesFor(zh, b.zhIDs)
 				seenZH := make(map[int]bool)
@@ -1268,7 +1205,7 @@ func joinable(cues []Cue, limit, gap, span int, chinese bool) bool {
 			return false
 		}
 		total += countedLengthFor(cue.Display, chinese)
-		if len(cues) > 1 && cue.MultiSpeaker {
+		if len(cues) > 1 && cueRoleOf(cue).Multi {
 			return false
 		}
 	}
@@ -1283,16 +1220,11 @@ func joinable(cues []Cue, limit, gap, span int, chinese bool) bool {
 		if g < 0 || g > gap {
 			return false
 		}
-		if startsWithDash(cues[i].Display) {
+		if lineIsSpeaker(cues[i].Display) {
 			return false
 		}
 	}
 	return true
-}
-
-func startsWithDash(text string) bool {
-	text = strings.TrimLeft(text, " \t\r\n")
-	return strings.HasPrefix(text, "-") || strings.HasPrefix(text, "–") || strings.HasPrefix(text, "—")
 }
 
 // wrapSourceDisplay retains original single lines, speaker boundaries, and
@@ -1304,7 +1236,7 @@ func wrapSourceDisplay(text, lang string, limit int, balanced bool, cues []Cue) 
 		if sourceSingleLine(cues[0].Plain) {
 			return text
 		}
-		if countedLengthFor(text, chinese) > limit && (cues[0].MultiSpeaker || linesWithin(cues[0].Plain, limit, chinese)) {
+		if countedLengthFor(text, chinese) > limit && (cueRoleOf(cues[0]).Multi || linesWithin(cues[0].Plain, limit, chinese)) {
 			return cues[0].Plain
 		}
 	}
@@ -1463,18 +1395,6 @@ func absInt(v int) int {
 	return v
 }
 
-func isSpeakerLine(line string) bool {
-	line = strings.TrimSpace(line)
-	return strings.HasPrefix(line, "-") || strings.HasPrefix(line, "–") || strings.HasPrefix(line, "—")
-}
-
-func hasTwoSpeakers(lines []string) bool {
-	if len(lines) != 2 {
-		return false
-	}
-	return isSpeakerLine(lines[0]) && isSpeakerLine(lines[1])
-}
-
 // mergeSeparator joins two source lines that stay on one display line,
 // preserving the original text and order.
 const mergeSeparator = " "
@@ -1485,10 +1405,10 @@ const mergeSeparator = " "
 // cue's speaker evidence.
 func sideSpeakerEvidence(text *string, separated bool, cue Cue, hasCue bool) (string, bool) {
 	if separated && text != nil {
-		return *text, cueSpeakerLines(sourceLines(*text)) >= 2
+		return *text, cueSpeakerCount(sourceLines(*text)) >= 2
 	}
 	if hasCue {
-		return cue.Plain, cue.MultiSpeaker
+		return cue.Plain, cueRoleOf(cue).Multi
 	}
 	return "", false
 }
@@ -1516,7 +1436,7 @@ func blockSpeakerSides(b block, en, zh map[int]Cue) (bool, bool) {
 	_, enMulti := sideSpeakerEvidence(b.enText, b.enSeparatedRole, enCue, hasEn)
 	if !b.enSeparatedRole {
 		for _, cue := range cuesFor(en, b.enIDs) {
-			if cue.MultiSpeaker {
+			if cueRoleOf(cue).Multi {
 				enMulti = true
 				break
 			}
@@ -1525,7 +1445,7 @@ func blockSpeakerSides(b block, en, zh map[int]Cue) (bool, bool) {
 	_, zhMulti := sideSpeakerEvidence(b.zhText, b.zhSeparatedRole, zhCue, hasZh)
 	if !b.zhSeparatedRole {
 		for _, cue := range cuesFor(zh, b.zhIDs) {
-			if cue.MultiSpeaker {
+			if cueRoleOf(cue).Multi {
 				zhMulti = true
 				break
 			}
@@ -1851,7 +1771,7 @@ func applySpatialPolicies(blocks []block, mapping Mapping, en, zh map[int]Cue, g
 			finalBlocks = append(finalBlocks, b)
 			continue
 		}
-		if blockIsDialogue(b, en, zh) && (!hasTwoSpeakers(zhLines) || !hasTwoSpeakers(enLines)) {
+		if blockIsDialogue(b, en, zh) && (cueSpeakerCount(zhLines) < 2 || cueSpeakerCount(enLines) < 2) {
 			finalBlocks = append(finalBlocks, b)
 			continue
 		}
