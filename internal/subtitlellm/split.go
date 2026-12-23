@@ -78,17 +78,17 @@ func midCuePlanCues(bundle Bundle, plans []ScreenPlan) map[int]bool {
 	return result
 }
 
-// WordAlignmentCues selects long English speech for optional audio alignment.
+// wordAlignmentCues selects long English speech for optional audio alignment.
 // It includes cues exceeding the character cap as well as 2-line English dialogue
 // eligible for 2+2 synchronized splitting with a matching 2-line Chinese cue.
-func WordAlignmentCues(bundle Bundle, cfg config.LLMConfig) []Cue {
-	return WordAlignmentCuesFor(bundle, cfg, nil)
+func wordAlignmentCues(bundle Bundle, cfg config.LLMConfig) []Cue {
+	return wordAlignmentCuesFor(bundle, cfg, nil)
 }
 
-// WordAlignmentCuesFor also selects the English cues a screen plan cuts inside,
+// wordAlignmentCuesFor also selects the English cues a screen plan cuts inside,
 // so those cuts can use word times instead of a proportional estimate. A plan
 // the renderer later rejects simply leaves unused word times.
-func WordAlignmentCuesFor(bundle Bundle, cfg config.LLMConfig, plans []ScreenPlan) []Cue {
+func wordAlignmentCuesFor(bundle Bundle, cfg config.LLMConfig, plans []ScreenPlan) []Cue {
 	var result []Cue
 	planned := midCuePlanCues(bundle, plans)
 	zh2Lines := make(map[int]bool)

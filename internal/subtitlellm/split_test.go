@@ -192,11 +192,11 @@ func TestWordAlignmentCandidatesUseConfiguredLimit(t *testing.T) {
 		{ID: 2, Start: 7000, End: 12000, Display: "A second speaker says something long.", MultiSpeaker: true},
 	}}
 	cfg := config.LLMConfig{EnChars: 60}
-	if cues := WordAlignmentCues(bundle, cfg); len(cues) != 0 {
+	if cues := wordAlignmentCues(bundle, cfg); len(cues) != 0 {
 		t.Fatalf("below limit produced %d alignment candidates", len(cues))
 	}
 	cfg.EnChars = 20
-	if cues := WordAlignmentCues(bundle, cfg); len(cues) != 1 || cues[0].ID != 1 {
+	if cues := wordAlignmentCues(bundle, cfg); len(cues) != 1 || cues[0].ID != 1 {
 		t.Fatalf("configured limit or speaker protection ignored: %+v", cues)
 	}
 }
@@ -220,7 +220,7 @@ func TestOriginalSingleLineCanExceedConfiguredLimits(t *testing.T) {
 		t.Fatalf("original single lines were split or wrapped: %+v", events)
 	}
 	assertGlyphs(t, events[0].text, chinese+english)
-	if candidates := WordAlignmentCues(bundle, cfg); len(candidates) != 0 {
+	if candidates := wordAlignmentCues(bundle, cfg); len(candidates) != 0 {
 		t.Fatalf("original single line requested audio alignment: %+v", candidates)
 	}
 }
@@ -452,7 +452,7 @@ func TestParent33FallbackWordCandidatesUseASSFloor(t *testing.T) {
 		[]Cue{{ID: 1, Start: 1004, End: 2600, Display: "Alpha. Bravo.", Plain: "Alpha.\nBravo."}},
 		[]Cue{{ID: 1, Start: 1004, End: 2600, Display: "甲", Plain: "甲"}},
 	)
-	candidates := WordAlignmentCues(bundle, cfg)
+	candidates := wordAlignmentCues(bundle, cfg)
 	if len(candidates) != 1 || candidates[0].ID != 1 {
 		t.Fatalf("1.6s serialized cue supports 2x0.8s fragments and needs optional word alignment, got %v", candidates)
 	}

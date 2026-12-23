@@ -3,7 +3,6 @@ package subtitle
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,46 +135,9 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 	outputDir := mergeDirPath(pctx.VideoPath)
 	pctx.TempMergeDir = outputDir
 
-	// Load the source bundle before alignment. A Traditional Chinese track is
-	// converted on a private copy first so the immutable bundle, the mapping
-	// fingerprint and the cache key all describe the exact text being rendered.
-	enPath, zhPath := pctx.EnglishSubPath, pctx.ChineseSubPath
-	var bundle subtitlellm.Bundle
-	var bundleLoaded bool
-	if pctx.NeedsConversion {
-		raw, err := os.ReadFile(zhPath)
-		if err != nil {
-			return fmt.Errorf("read Chinese subtitle: %w", err)
-		}
-		converted, applied, err := convertChineseSubtitle(ctx, string(raw), outputDir, p.openccConfig, p.convertOpenCC)
-		if err != nil {
-			return err
-		}
-		if applied {
-			convertedZh := filepath.Join(outputDir, "zh.converted"+filepath.Ext(zhPath))
-			if err := os.WriteFile(convertedZh, []byte(converted), 0644); err != nil {
-				return fmt.Errorf("write converted Chinese subtitle: %w", err)
-			}
-			// The converted file must still parse as a matching source track;
-			// otherwise discard it rather than changing the mapping.
-			convertedBundle, err := subtitlellm.LoadSources(enPath, convertedZh)
-			if err != nil {
-				logger.Component("conversion").Warn(ctx, "conversion_parse_failed",
-					"Failed to parse converted Chinese subtitles, using original text", zap.Error(err))
-			} else {
-				zhPath = convertedZh
-				pctx.ConversionApplied = true
-				bundle = convertedBundle
-				bundleLoaded = true
-			}
-		}
-	}
-	if !bundleLoaded {
-		var err error
-		bundle, err = subtitlellm.LoadSources(enPath, zhPath)
-		if err != nil {
-			return fmt.Errorf("load subtitle sources: %w", err)
-		}
+	bundle, err := p.loadMergeSources(ctx, pctx, outputDir)
+	if err != nil {
+		return err
 	}
 	if bundle.ZHShiftMS != 0 {
 		log.Info(ctx, "timing_shifted", "Shifted Chinese subtitles to match English timing",
@@ -185,170 +147,9 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 		return err
 	}
 
-	type wordAlignResult struct {
-		words subtitlellm.WordTimings
-		err   error
-	}
-	var (
-		probeOut   *executor.FFProbeOutput
-		probeErr   error
-		probed     bool
-		baseCueIDs map[int]struct{}
-		wordDone   chan wordAlignResult
-		cancelWord context.CancelFunc
-		wordWaited bool
-	)
-	defer func() {
-		if wordDone != nil && !wordWaited {
-			<-wordDone
-		}
-	}()
-
-	if pctx.ChineseSubSource != ChineseSourceTranslated && p.llmConfig.WordAlignURL != "" && pctx.VideoPath != "" {
-		baseCues := subtitlellm.WordAlignmentCues(bundle, p.llmConfig)
-		if len(baseCues) > 0 {
-			probeOut, probeErr = p.probeVideo(ctx, pctx)
-			probed = true
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if probeErr == nil {
-				baseCueIDs = make(map[int]struct{}, len(baseCues))
-				for _, cue := range baseCues {
-					baseCueIDs[cue.ID] = struct{}{}
-				}
-				var wordCtx context.Context
-				wordCtx, cancelWord = context.WithCancel(ctx)
-				defer cancelWord()
-				wordDone = make(chan wordAlignResult, 1)
-				go func() {
-					w, e := p.runAlignWords(wordCtx, pctx.VideoPath, baseCues, p.llmConfig, probeOut)
-					wordDone <- wordAlignResult{words: w, err: e}
-				}()
-			}
-		}
-	}
-
-	// Alignment, cache keys and rendering all describe the same bundle. A
-	// precomputed MappingPath is verified against this text, so an imported
-	// mapping for a different (for example unconverted) track is rejected
-	// rather than silently mixed with converted Chinese text.
-	var mapping subtitlellm.Mapping
-	var audit subtitlellm.Audit
-	var alignErr error
-	if pctx.ChineseSubSource == ChineseSourceTranslated {
-		mapping, audit, alignErr = subtitlellm.AlignTranslated(bundle)
-		if alignErr != nil {
-			return fmt.Errorf("translated subtitle mapping failed: %w", alignErr)
-		}
-	} else {
-		mapping, audit, alignErr = p.llmEngine.Align(ctx, bundle, p.llmConfig)
-	}
-	if alignErr != nil && cancelWord != nil {
-		cancelWord()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if err := p.persistLLMArtifacts(ctx, outputDir, bundle, mapping, audit); err != nil {
-		return fmt.Errorf("persist alignment artifacts: %w", err)
-	}
-	p.logLLMAudit(ctx, audit)
-
-	if alignErr != nil {
-		if errors.Is(alignErr, context.Canceled) || errors.Is(alignErr, context.DeadlineExceeded) {
-			return alignErr
-		}
-		return fmt.Errorf("llm alignment failed: %w", alignErr)
-	}
-	if len(audit.FailedWindows) > 0 {
-		log.Warn(ctx, "alignment_degraded", "LLM alignment partially failed, fell back to timing-based pairing",
-			zap.Int("failed_windows", len(audit.FailedWindows)))
-	}
-	// Context cancellation can race a fully cached alignment; never render
-	// after the caller has cancelled the job.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if !probed {
-		probeOut, probeErr = p.probeVideo(ctx, pctx)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	width, height := p.dimensionsFromProbe(ctx, pctx, probeOut, probeErr)
-
-	// Screen plans known from the mapping tell the aligner which English cues it
-	// must time at word level, because the renderer cuts inside them.
-	var words subtitlellm.WordTimings
-	var wordErr error
-	if wordDone != nil {
-		baseRes := <-wordDone
-		wordWaited = true
-		cancelWord()
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		words, wordErr = baseRes.words, baseRes.err
-		if wordErr == nil {
-			allCues := subtitlellm.WordAlignmentCuesFor(bundle, p.llmConfig, mapping.ScreenPlans)
-			var deltaCues []subtitlellm.Cue
-			for _, cue := range allCues {
-				if _, seen := baseCueIDs[cue.ID]; !seen {
-					deltaCues = append(deltaCues, cue)
-				}
-			}
-			if len(deltaCues) > 0 {
-				deltaWords, deltaErr := p.runAlignWords(ctx, pctx.VideoPath, deltaCues, p.llmConfig, probeOut)
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if len(deltaWords) > 0 {
-					if words == nil {
-						words = make(subtitlellm.WordTimings, len(deltaWords))
-					}
-					for id, wt := range deltaWords {
-						words[id] = wt
-					}
-				}
-				if deltaErr != nil {
-					wordErr = deltaErr
-				}
-			}
-		}
-	} else if p.llmConfig.WordAlignURL != "" && pctx.VideoPath != "" {
-		allCues := subtitlellm.WordAlignmentCuesFor(bundle, p.llmConfig, mapping.ScreenPlans)
-		if len(allCues) > 0 {
-			if probeErr != nil {
-				wordErr = fmt.Errorf("probe audio for word alignment: %w", probeErr)
-			} else {
-				words, wordErr = p.runAlignWords(ctx, pctx.VideoPath, allCues, p.llmConfig, probeOut)
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if wordErr != nil {
-		log.Warn(ctx, "word_alignment_stopped", "Word alignment stopped, remaining cues use proportional timing", zap.Error(wordErr))
-	}
-	if len(words) > 0 {
-		log.Debug(ctx, "word_timestamps_received", "Received word timestamps for long English cues", zap.Int("cues", len(words)))
-	}
-	rendered, planAudit, err := subtitlellm.RenderWithScreenPlans(bundle, mapping, p.llmConfig, p.styleConfig, width, height, words)
+	rendered, err := p.planEpisode(ctx, pctx, bundle, outputDir)
 	if err != nil {
-		return fmt.Errorf("render bilingual subtitles: %w", err)
-	}
-	// The alignment audit was persisted before rendering; the renderer only
-	// learns which plans it rejects, so its statistics complete the record.
-	if planAudit != nil {
-		audit.ScreenPlans = subtitlellm.MergeScreenPlanAudits(audit.ScreenPlans, planAudit)
-		p.logScreenPlanAudit(ctx, audit.ScreenPlans)
-		if err := p.persistLLMAudit(outputDir, bundle, mapping, audit); err != nil {
-			return fmt.Errorf("persist alignment artifacts: %w", err)
-		}
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -368,11 +169,88 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 	return nil
 }
 
-// mergeDirPath returns the isolated temp directory path under the video's folder.
-func mergeDirPath(videoPath string) string {
-	return filepath.Join(filepath.Dir(videoPath), fmt.Sprintf(".fusionn-merge-%s", uuid.New().String()))
+// planEpisode wires the service's ports, probe and artifact hook into the
+// single subtitlellm entry point and returns the rendered ASS.
+func (p *MergerProcessor) planEpisode(ctx context.Context, pctx *ProcessingContext, bundle subtitlellm.Bundle, outputDir string) ([]byte, error) {
+	rendered, _, err := subtitlellm.PlanEpisode(ctx, subtitlellm.EpisodeRequest{
+		Bundle:     bundle,
+		Config:     p.llmConfig,
+		Style:      p.styleConfig,
+		VideoPath:  pctx.VideoPath,
+		Translated: pctx.ChineseSubSource == ChineseSourceTranslated,
+		Engine:     p.llmEngine,
+		WordTiming: mergerWordTiming{processor: p},
+		Probe: func(ctx context.Context) (*executor.FFProbeOutput, error) {
+			return p.probeVideo(ctx, pctx)
+		},
+		Dimensions: func(ctx context.Context, probeOut *executor.FFProbeOutput, probeErr error) (int, int) {
+			return p.dimensionsFromProbe(ctx, pctx, probeOut, probeErr)
+		},
+		Hooks: subtitlellm.EpisodeHooks{
+			OnAligned: func(ctx context.Context, b subtitlellm.Bundle, m subtitlellm.Mapping, audit subtitlellm.Audit) error {
+				if err := p.persistLLMArtifacts(ctx, outputDir, b, m, audit); err != nil {
+					return err
+				}
+				p.logLLMAudit(ctx, audit)
+				return nil
+			},
+			OnAudit: func(ctx context.Context, b subtitlellm.Bundle, m subtitlellm.Mapping, audit subtitlellm.Audit) error {
+				p.logScreenPlanAudit(ctx, audit.ScreenPlans)
+				return p.persistLLMAudit(outputDir, b, m, audit)
+			},
+		},
+	})
+	return rendered, err
 }
 
+// loadMergeSources loads the immutable source bundle. A Traditional Chinese
+// track is converted on a private copy first so the bundle, the mapping
+// fingerprint and the cache key all describe the exact text being rendered.
+func (p *MergerProcessor) loadMergeSources(ctx context.Context, pctx *ProcessingContext, outputDir string) (subtitlellm.Bundle, error) {
+	enPath, zhPath := pctx.EnglishSubPath, pctx.ChineseSubPath
+	if pctx.NeedsConversion {
+		raw, err := os.ReadFile(zhPath)
+		if err != nil {
+			return subtitlellm.Bundle{}, fmt.Errorf("read Chinese subtitle: %w", err)
+		}
+		converted, applied, err := convertChineseSubtitle(ctx, string(raw), outputDir, p.openccConfig, p.convertOpenCC)
+		if err != nil {
+			return subtitlellm.Bundle{}, err
+		}
+		if applied {
+			convertedZh := filepath.Join(outputDir, "zh.converted"+filepath.Ext(zhPath))
+			if err := os.WriteFile(convertedZh, []byte(converted), 0644); err != nil {
+				return subtitlellm.Bundle{}, fmt.Errorf("write converted Chinese subtitle: %w", err)
+			}
+			// The converted file must still parse as a matching source track;
+			// otherwise discard it rather than changing the mapping.
+			convertedBundle, err := subtitlellm.LoadSources(enPath, convertedZh)
+			if err != nil {
+				logger.Component("conversion").Warn(ctx, "conversion_parse_failed",
+					"Failed to parse converted Chinese subtitles, using original text", zap.Error(err))
+			} else {
+				pctx.ConversionApplied = true
+				return convertedBundle, nil
+			}
+		}
+	}
+	bundle, err := subtitlellm.LoadSources(enPath, zhPath)
+	if err != nil {
+		return subtitlellm.Bundle{}, fmt.Errorf("load subtitle sources: %w", err)
+	}
+	return bundle, nil
+}
+
+// mergerWordTiming adapts the merger's word-alignment runner to
+// subtitlellm.WordTimingPort, so subtitlellm never probes or runs ffmpeg.
+type mergerWordTiming struct{ processor *MergerProcessor }
+
+func (w mergerWordTiming) AlignWordCues(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
+	return w.processor.runAlignWords(ctx, videoPath, cues, cfg, probe)
+}
+
+// runAlignWords aligns cues through the test override when set or the shared
+// word-alignment adapter.
 func (p *MergerProcessor) runAlignWords(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error) {
 	if p.alignWords != nil {
 		return p.alignWords(ctx, videoPath, cues, cfg, probe)
@@ -380,6 +258,8 @@ func (p *MergerProcessor) runAlignWords(ctx context.Context, videoPath string, c
 	return subtitlellm.AlignWordCuesWithProbe(ctx, videoPath, cues, cfg, probe)
 }
 
+// probeVideo returns a precomputed probe output when the job carries one and
+// otherwise probes the video once.
 func (p *MergerProcessor) probeVideo(ctx context.Context, pctx *ProcessingContext) (*executor.FFProbeOutput, error) {
 	if pctx.ProbeOutput != nil {
 		return pctx.ProbeOutput, nil
@@ -421,6 +301,11 @@ func (p *MergerProcessor) dimensionsFromProbe(ctx context.Context, pctx *Process
 	logger.Component("merger").Warn(ctx, "resolution_probe_failed",
 		"Failed to detect video resolution, using configured ASS style")
 	return 0, 0
+}
+
+// mergeDirPath returns the isolated temp directory path under the video's folder.
+func mergeDirPath(videoPath string) string {
+	return filepath.Join(filepath.Dir(videoPath), fmt.Sprintf(".fusionn-merge-%s", uuid.New().String()))
 }
 
 func (p *MergerProcessor) llmArtifactRoot(outputDir string, bundle subtitlellm.Bundle, mapping subtitlellm.Mapping) string {

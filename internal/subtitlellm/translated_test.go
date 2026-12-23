@@ -10,7 +10,7 @@ func TestAlignTranslatedPreservesOrderAndLayers(t *testing.T) {
 	en[0].Top = true
 	zh[1].Top = true
 	bundle := testBundle(t, en, zh)
-	mapping, audit, err := AlignTranslated(bundle)
+	mapping, audit, err := alignTranslated(bundle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestAlignTranslatedRejectsInvalidBundle(t *testing.T) {
 			bundle := testBundle(t, en, zh)
 			bundle.Fingerprint = ""
 			tc.mutate(&bundle)
-			_, _, err := AlignTranslated(bundle)
+			_, _, err := alignTranslated(bundle)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want %q", err, tc.want)
 			}

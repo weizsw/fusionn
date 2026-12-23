@@ -424,7 +424,7 @@ func TestWordAlignmentOnlyForCuesCutInside(t *testing.T) {
 	bundle := fixtureBundle(en, zh)
 	cfg := fixtureConfig()
 	// Without plans, neither cue is long enough to be an alignment candidate.
-	if cues := WordAlignmentCuesFor(bundle, cfg, nil); len(cues) != 0 {
+	if cues := wordAlignmentCuesFor(bundle, cfg, nil); len(cues) != 0 {
 		t.Fatalf("a plan-free bundle produced candidates: %+v", cues)
 	}
 	// A cut strictly inside cue 1 makes only cue 1 a candidate.
@@ -433,7 +433,7 @@ func TestWordAlignmentOnlyForCuesCutInside(t *testing.T) {
 		{EN: "now please", ZH: "关上"},
 		{EN: "Then close it.", ZH: ""},
 	}}}
-	cues := WordAlignmentCuesFor(bundle, cfg, cut)
+	cues := wordAlignmentCuesFor(bundle, cfg, cut)
 	if len(cues) != 1 || cues[0].ID != 1 {
 		t.Fatalf("candidates = %+v, want only cue 1", cues)
 	}
@@ -442,7 +442,7 @@ func TestWordAlignmentOnlyForCuesCutInside(t *testing.T) {
 		{EN: "Open the door now please", ZH: "开门"},
 		{EN: "Then close it.", ZH: "关上"},
 	}}}
-	if cues := WordAlignmentCuesFor(bundle, cfg, whole); len(cues) != 0 {
+	if cues := wordAlignmentCuesFor(bundle, cfg, whole); len(cues) != 0 {
 		t.Fatalf("a boundary-only plan produced candidates: %+v", cues)
 	}
 	// A plan whose pieces do not match its cue text is skipped, not trusted.
@@ -450,7 +450,7 @@ func TestWordAlignmentOnlyForCuesCutInside(t *testing.T) {
 		{EN: "Open the door", ZH: "开门"},
 		{EN: "and close it again", ZH: ""},
 	}}}
-	if cues := WordAlignmentCuesFor(bundle, cfg, broken); len(cues) != 0 {
+	if cues := wordAlignmentCuesFor(bundle, cfg, broken); len(cues) != 0 {
 		t.Fatalf("a mismatched plan produced candidates: %+v", cues)
 	}
 }
@@ -512,14 +512,14 @@ func TestWordAlignmentForPlannedMultiSpeakerCue(t *testing.T) {
 	if _, err := resolveScreenPlan(plan, en, zh, nil, planLimits()); err != nil {
 		t.Fatalf("a valid plan was rejected: %v", err)
 	}
-	if cues := WordAlignmentCuesFor(bundle, fixtureConfig(), []ScreenPlan{plan}); len(cues) != 1 || cues[0].ID != 1 {
+	if cues := wordAlignmentCuesFor(bundle, fixtureConfig(), []ScreenPlan{plan}); len(cues) != 1 || cues[0].ID != 1 {
 		t.Fatalf("a planned two-speaker cue was not selected: %+v", cues)
 	}
 	// The 30s cap still applies.
 	long := speaker
 	long.End = 40000
 	slow := fixtureBundle([]Cue{long}, []Cue{speakerZH})
-	if cues := WordAlignmentCuesFor(slow, fixtureConfig(), []ScreenPlan{plan}); len(cues) != 0 {
+	if cues := wordAlignmentCuesFor(slow, fixtureConfig(), []ScreenPlan{plan}); len(cues) != 0 {
 		t.Fatalf("a cue past the 30s cap was selected: %+v", cues)
 	}
 }
@@ -532,7 +532,7 @@ func TestWordAlignmentIgnoresWholeCueJoins(t *testing.T) {
 	joined := ScreenPlan{ENIDs: []int{1, 2}, ZHIDs: []int{1, 2}, Screens: []ScreenText{
 		{EN: en[1].Display + " " + en[2].Display, ZH: zh[1].Display + " " + zh[2].Display},
 	}}
-	if cues := WordAlignmentCuesFor(bundle, fixtureConfig(), []ScreenPlan{joined}); len(cues) != 0 {
+	if cues := wordAlignmentCuesFor(bundle, fixtureConfig(), []ScreenPlan{joined}); len(cues) != 0 {
 		t.Fatalf("a whole-cue join requested word alignment for %+v", cues)
 	}
 	// A real interior cut still selects exactly that cue.
@@ -541,7 +541,7 @@ func TestWordAlignmentIgnoresWholeCueJoins(t *testing.T) {
 		{EN: "about the loss", ZH: zh[2].Display},
 		{EN: "of his father and his sisters.", ZH: ""},
 	}}
-	cues := WordAlignmentCuesFor(bundle, fixtureConfig(), []ScreenPlan{cut})
+	cues := wordAlignmentCuesFor(bundle, fixtureConfig(), []ScreenPlan{cut})
 	if len(cues) != 1 || cues[0].ID != 1 {
 		t.Fatalf("candidates = %+v, want only cue 1", cues)
 	}

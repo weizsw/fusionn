@@ -2,9 +2,9 @@ package subtitlellm
 
 import "fmt"
 
-// AlignTranslated pairs a translation with its source without a model request.
+// alignTranslated pairs a translation with its source without a model request.
 // Both tracks must preserve cue order and timestamps.
-func AlignTranslated(bundle Bundle) (Mapping, Audit, error) {
+func alignTranslated(bundle Bundle) (Mapping, Audit, error) {
 	bundle, err := ensureBundleFingerprint(bundle)
 	if err != nil {
 		return Mapping{}, Audit{}, err

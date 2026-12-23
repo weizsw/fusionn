@@ -14,13 +14,13 @@ import (
 // TestTopTemporal_WordAlignmentCues verifies that English cues at top positions
 // (either source Top/an8 or matching a top Chinese cue) are not arbitrarily
 // excluded from word alignment candidate selection.
-func TestTopTemporal_WordAlignmentCues(t *testing.T) {
+func TestTopTemporal_wordAlignmentCues(t *testing.T) {
 	t.Run("over_limit_top_english_cue", func(t *testing.T) {
 		bundle := Bundle{EN: []Cue{
 			{ID: 1, Start: 1000, End: 5000, Display: "A long English line that exceeds limit.", Plain: "A long English line\nthat exceeds limit.", Top: true, Alignment: 8},
 		}}
 		cfg := config.LLMConfig{EnChars: 20}
-		cues := WordAlignmentCues(bundle, cfg)
+		cues := wordAlignmentCues(bundle, cfg)
 		if len(cues) != 1 || cues[0].ID != 1 {
 			t.Fatalf("expected over-limit top English cue to be selected for alignment, got: %+v", cues)
 		}
@@ -36,7 +36,7 @@ func TestTopTemporal_WordAlignmentCues(t *testing.T) {
 			},
 		}
 		cfg := config.LLMConfig{EnChars: 65, ZhChars: 25}
-		cues := WordAlignmentCues(bundle, cfg)
+		cues := wordAlignmentCues(bundle, cfg)
 		if len(cues) != 1 || cues[0].ID != 1 {
 			t.Fatalf("expected 2+2 source top candidate to be selected for alignment, got: %+v", cues)
 		}
@@ -52,7 +52,7 @@ func TestTopTemporal_WordAlignmentCues(t *testing.T) {
 			},
 		}
 		cfg := config.LLMConfig{EnChars: 65, ZhChars: 25}
-		cues := WordAlignmentCues(bundle, cfg)
+		cues := wordAlignmentCues(bundle, cfg)
 		if len(cues) != 1 || cues[0].ID != 1 {
 			t.Fatalf("expected English top candidate to be selected for alignment, got: %+v", cues)
 		}
@@ -68,7 +68,7 @@ func TestTopTemporal_WordAlignmentCues(t *testing.T) {
 			},
 		}
 		cfg := config.LLMConfig{EnChars: 65, ZhChars: 25}
-		cues := WordAlignmentCues(bundle, cfg)
+		cues := wordAlignmentCues(bundle, cfg)
 		if len(cues) != 1 || cues[0].ID != 1 {
 			t.Fatalf("expected Chinese top matching candidate to allow English alignment, got: %+v", cues)
 		}

@@ -935,7 +935,7 @@ func TestWholeEpisodeFixtureIsOptIn(t *testing.T) {
 				ZHMerged: e.zhMerged, ENMerged: e.enMerged,
 			})
 		}
-		wordCandidates := len(WordAlignmentCues(bundle, fixtureConfig()))
+		wordCandidates := len(wordAlignmentCues(bundle, fixtureConfig()))
 		report := map[string]any{
 			"events": len(events), "en_covered": v.ENCovered, "en_source": v.ENSourceCues,
 			"zh_covered": v.ZHCovered, "zh_source": v.ZHSourceCues,

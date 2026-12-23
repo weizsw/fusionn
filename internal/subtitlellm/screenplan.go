@@ -1221,8 +1221,8 @@ func rejectReason(err error) string {
 	return message
 }
 
-// MergeScreenPlanAudits combines the alignment and render statistics of one run.
-func MergeScreenPlanAudits(align, render *ScreenPlanAudit) *ScreenPlanAudit {
+// mergeScreenPlanAudits combines the alignment and render statistics of one run.
+func mergeScreenPlanAudits(align, render *ScreenPlanAudit) *ScreenPlanAudit {
 	if align == nil && render == nil {
 		return nil
 	}

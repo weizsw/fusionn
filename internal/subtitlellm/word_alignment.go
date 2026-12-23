@@ -82,7 +82,7 @@ func AlignWords(ctx context.Context, videoPath string, bundle Bundle, cfg config
 // AlignWordsFor also aligns the English cues that a screen plan cuts inside, so
 // an in-cue cut uses word times when the audio is available.
 func AlignWordsFor(ctx context.Context, videoPath string, bundle Bundle, cfg config.LLMConfig, plans []ScreenPlan) (WordTimings, error) {
-	return AlignWordCuesWithProbe(ctx, videoPath, WordAlignmentCuesFor(bundle, cfg, plans), cfg, nil)
+	return AlignWordCuesWithProbe(ctx, videoPath, wordAlignmentCuesFor(bundle, cfg, plans), cfg, nil)
 }
 
 // AlignWordCuesWithProbe aligns the provided English cues, reusing probe when
@@ -298,7 +298,7 @@ type extractedClip struct {
 }
 
 func collectWordTimings(ctx context.Context, bundle Bundle, cfg config.LLMConfig, plans []ScreenPlan, extract func(context.Context, Cue) ([]byte, int, error)) (WordTimings, error) {
-	return collectWordTimingsBatched(ctx, WordAlignmentCuesFor(bundle, cfg, plans), cfg, extract, 1)
+	return collectWordTimingsBatched(ctx, wordAlignmentCuesFor(bundle, cfg, plans), cfg, extract, 1)
 }
 
 func collectWordTimingsBatched(ctx context.Context, cues []Cue, cfg config.LLMConfig, extract func(context.Context, Cue) ([]byte, int, error), batchSize int) (WordTimings, error) {

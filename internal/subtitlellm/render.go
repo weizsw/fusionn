@@ -78,10 +78,10 @@ func RenderWithWordTimings(bundle Bundle, mapping Mapping, llmcfg config.LLMConf
 	return data, err
 }
 
-// RenderWithScreenPlans renders like RenderWithWordTimings and also returns the
-// screen-plan statistics, which only the renderer can count because it validates
-// each plan. A nil result means the mapping carried no plans.
-func RenderWithScreenPlans(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings) ([]byte, *ScreenPlanAudit, error) {
+// renderWithScreenPlans renders like RenderWithWordTimings and also returns
+// the screen-plan statistics, which only the renderer can count because it
+// validates each plan. A nil result means the mapping carried no plans.
+func renderWithScreenPlans(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings) ([]byte, *ScreenPlanAudit, error) {
 	data, _, plans, err := renderPlanWithAudits(bundle, mapping, llmcfg, style, width, height, words)
 	return data, plans, err
 }
