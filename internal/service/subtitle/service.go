@@ -46,10 +46,9 @@ func NewService(cfg *config.Config, redisClient QueueClient, mergeQueue *queue.M
 		cfg.Subtitle.SimplifiedKeywords,
 		cfg.Subtitle.TraditionalKeywords,
 	)
-	engine := config.EffectiveEngine(cfg.Subtitle.Engine)
 	// The LLM renderer needs native ASS alignment/position metadata, and all
 	// uncertain one-sided lines must reach it unmodified.
-	analyzer.SetPreserveNativeASS(engine == config.EngineLLM)
+	analyzer.SetPreserveNativeASS(true)
 
 	// Create Apprise client
 	var appriseClient *notification.AppriseClient
@@ -65,19 +64,11 @@ func NewService(cfg *config.Config, redisClient QueueClient, mergeQueue *queue.M
 	analyzePipeline := NewPipeline("analyze")
 	analyzePipeline.AddProcessor(NewAnalyzerProcessor(analyzer))
 	analyzePipeline.AddProcessor(NewExtractorProcessor(analyzer))
-	// SDH filtering discards lines, which would hide uncertain one-sided
-	// dialogue from the LLM. Only the DuoSubs engine filters here.
-	if engine != config.EngineLLM {
-		analyzePipeline.AddProcessor(NewSDHFilterProcessor())
-	}
 	if bazarrClient != nil {
 		analyzePipeline.AddProcessor(NewBazarrSearchProcessor(
 			bazarrClient, cfg.Bazarr.LanguageCode,
 			cfg.Bazarr.PollIntervalSeconds, cfg.Bazarr.PollTimeoutSeconds,
 		))
-		if engine != config.EngineLLM {
-			analyzePipeline.AddProcessor(NewBazarrSDHFilterProcessor())
-		}
 	}
 	if redisClient != nil {
 		analyzePipeline.AddProcessor(NewTranslationQueueProcessor(redisClient, ""))
@@ -85,18 +76,11 @@ func NewService(cfg *config.Config, redisClient QueueClient, mergeQueue *queue.M
 
 	// Build merge pipeline (slow, runs asynchronously in queue)
 	mergePipeline := NewPipeline("merge")
-	// Create the merger selected by subtitle.engine; only that engine's
-	// dependency is initialized.
 	mergerProc, err := NewConfiguredMergerProcessor(cfg.Subtitle)
 	if err != nil {
 		return nil, err
 	}
 	mergePipeline.AddProcessor(NewDualLanguageProcessor(cfg.Subtitle.OpenCC))
-	if engine != config.EngineLLM {
-		// The LLM merger applies OpenCC to a private parsed copy so native ASS
-		// text survives until after parsing; DuoSubs keeps the original order.
-		mergePipeline.AddProcessor(NewConversionProcessor(cfg.Subtitle.OpenCC))
-	}
 	mergePipeline.AddProcessor(mergerProc)
 	mergePipeline.AddProcessor(NewStyleProcessor(cfg.Subtitle.ASSStyle))
 	mergePipeline.AddProcessor(NewFontEmbeddingProcessor(cfg.Subtitle.FontEmbedding))
@@ -110,10 +94,6 @@ func NewService(cfg *config.Config, redisClient QueueClient, mergeQueue *queue.M
 		if !isFusionnFontAvailable() {
 			logger.Component("service").Warn(context.Background(), "font_embedding_unavailable", "fusionn-font binary not found, font embedding disabled")
 		}
-	}
-
-	if !IsCleanitAvailable() {
-		logger.Component("service").Warn(context.Background(), "sdh_filter_unavailable", "cleanit not found in PATH, SDH subtitle filtering disabled")
 	}
 
 	return &Service{

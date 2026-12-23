@@ -58,8 +58,6 @@ services:
       - /path/to/your/media:/media
       # Mount config
       - ./config/config.yaml:/app/config/config.yaml:ro
-      # Mount HuggingFace cache for DuoSubs models
-      - huggingface_cache:/root/.cache/huggingface
       # Persistent LLM cache and other /data state (survives image upgrades)
       - fusionn_data:/data
       # (Optional) Mount fonts directory for font embedding

@@ -588,11 +588,11 @@ func (a *Analyzer) prepareTrackExtraction(videoDir, videoName, suffix string, tr
 }
 
 // extractTrack extracts one track. LLM mode copies native ASS/SSA streams
-// without transcoding. DuoSubs keeps its deterministic sidecar names; LLM mode
-// reserves a unique hidden temp path in the media directory so an existing
-// sidecar is never touched and concurrent jobs cannot collide. The path still
-// ends in .eng.srt/.chs.srt or .eng.ass/.chs.ass for downstream format
-// detection. The extractor owns and overwrites the reserved file.
+// without transcoding and reserves a unique hidden temp path in the media
+// directory so an existing sidecar is never touched and concurrent jobs
+// cannot collide. The path still ends in .eng.srt/.chs.srt or
+// .eng.ass/.chs.ass for downstream format detection. The extractor owns and
+// overwrites the reserved file.
 func (a *Analyzer) extractTrack(ctx context.Context, videoPath, videoName, suffix string, track *Track) (string, error) {
 	videoDir := filepath.Dir(videoPath)
 	ext := "srt"

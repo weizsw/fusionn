@@ -45,47 +45,28 @@ func hasProcessorName(names []string, want string) bool {
 
 func TestNewServiceLLMModeOmitsSDHProcessors(t *testing.T) {
 	service := newServiceForEngine(t, config.SubtitleConfig{
-		Engine:  config.EngineLLM,
-		LLM:     config.LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
-		DuoSubs: config.DuoSubsConfig{Mode: "http"}, // must not be initialized
+		LLM: config.LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
 	})
 	names := processorNames(service.GetAnalyzePipeline())
-	if hasProcessorName(names, ProcessorNameSDHFilter) {
-		t.Fatalf("LLM mode must keep uncertain one-sided lines; analyze pipeline = %v", names)
+	if hasProcessorName(names, "sdh_filter") || hasProcessorName(names, "bazarr_sdh_filter") {
+		t.Fatalf("removed SDH filters must not be registered: %v", names)
 	}
-	if hasProcessorName(names, ProcessorNameBazarrSDHFilter) {
-		t.Fatalf("LLM mode must not run Bazarr SDH filtering; analyze pipeline = %v", names)
+	if !hasProcessorName(names, ProcessorNameAnalyzer) || !hasProcessorName(names, ProcessorNameExtractor) {
+		t.Fatalf("analyze pipeline = %v", names)
 	}
 
 	mergeNames := processorNames(service.GetMergePipeline())
-	if hasProcessorName(mergeNames, ProcessorNameConversion) {
-		t.Fatalf("LLM mode converts inside the merger; merge pipeline = %v", mergeNames)
+	if hasProcessorName(mergeNames, "conversion") {
+		t.Fatalf("removed conversion step must not be registered; merge pipeline = %v", mergeNames)
 	}
 	if !hasProcessorName(mergeNames, ProcessorNameMerger) || !hasProcessorName(mergeNames, ProcessorNameDualLanguage) {
-		t.Fatalf("LLM merge pipeline = %v", mergeNames)
+		t.Fatalf("merge pipeline = %v", mergeNames)
 	}
 }
 
-func TestNewServiceDuoSubsModeKeepsSDHProcessors(t *testing.T) {
-	service := newServiceForEngine(t, config.SubtitleConfig{
-		Engine:  config.EngineDuoSubs,
-		DuoSubs: config.DuoSubsConfig{Mode: "local"},
-	})
-	names := processorNames(service.GetAnalyzePipeline())
-	for _, want := range []string{ProcessorNameSDHFilter, ProcessorNameBazarrSDHFilter} {
-		if !hasProcessorName(names, want) {
-			t.Fatalf("DuoSubs analyze pipeline missing %s: %v", want, names)
-		}
-	}
-	mergeNames := processorNames(service.GetMergePipeline())
-	if !hasProcessorName(mergeNames, ProcessorNameConversion) {
-		t.Fatalf("DuoSubs merge pipeline missing conversion: %v", mergeNames)
-	}
-}
-
-// The engine, the Bazarr client and the Redis client decide the pipeline
-// topology. Every combination is pinned here in exact order, so a step added,
-// dropped or reordered by accident fails.
+// The Bazarr client and the Redis client decide the pipeline topology. Every
+// combination is pinned here in exact order, so a step added, dropped or
+// reordered by accident fails.
 func TestNewServicePipelineTopology(t *testing.T) {
 	llmMerge := []string{
 		ProcessorNameDualLanguage,
@@ -96,26 +77,10 @@ func TestNewServicePipelineTopology(t *testing.T) {
 		ProcessorNameNotification,
 		ProcessorNameCleanup,
 	}
-	duosubsMerge := []string{
-		ProcessorNameDualLanguage,
-		ProcessorNameConversion,
-		ProcessorNameMerger,
-		ProcessorNameStyle,
-		ProcessorNameFontEmbedding,
-		ProcessorNameOutput,
-		ProcessorNameNotification,
-		ProcessorNameCleanup,
-	}
 
 	llmCfg := config.SubtitleConfig{
-		Engine: config.EngineLLM,
-		LLM:    config.LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
+		LLM: config.LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
 	}
-	duosubsCfg := config.SubtitleConfig{
-		Engine:  config.EngineDuoSubs,
-		DuoSubs: config.DuoSubsConfig{Mode: "local"},
-	}
-	unsetCfg := config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}}
 
 	tests := []struct {
 		name        string
@@ -153,68 +118,6 @@ func TestNewServicePipelineTopology(t *testing.T) {
 			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameBazarrSearch, ProcessorNameTranslationQueue},
 			wantMerge:   llmMerge,
 		},
-		{
-			name:        "duosubs engine without clients",
-			subtitle:    duosubsCfg,
-			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter},
-			wantMerge:   duosubsMerge,
-		},
-		{
-			name:        "duosubs engine with redis",
-			subtitle:    duosubsCfg,
-			redis:       true,
-			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter, ProcessorNameTranslationQueue},
-			wantMerge:   duosubsMerge,
-		},
-		{
-			name:        "duosubs engine with bazarr",
-			subtitle:    duosubsCfg,
-			bazarr:      true,
-			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter, ProcessorNameBazarrSearch, ProcessorNameBazarrSDHFilter},
-			wantMerge:   duosubsMerge,
-		},
-		{
-			name:     "duosubs engine with bazarr and redis",
-			subtitle: duosubsCfg,
-			bazarr:   true,
-			redis:    true,
-			wantAnalyze: []string{
-				ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter,
-				ProcessorNameBazarrSearch, ProcessorNameBazarrSDHFilter, ProcessorNameTranslationQueue,
-			},
-			wantMerge: duosubsMerge,
-		},
-		{
-			name:        "unresolved engine without clients",
-			subtitle:    unsetCfg,
-			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter},
-			wantMerge:   duosubsMerge,
-		},
-		{
-			name:        "unresolved engine with redis",
-			subtitle:    unsetCfg,
-			redis:       true,
-			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter, ProcessorNameTranslationQueue},
-			wantMerge:   duosubsMerge,
-		},
-		{
-			name:        "unresolved engine with bazarr",
-			subtitle:    unsetCfg,
-			bazarr:      true,
-			wantAnalyze: []string{ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter, ProcessorNameBazarrSearch, ProcessorNameBazarrSDHFilter},
-			wantMerge:   duosubsMerge,
-		},
-		{
-			name:     "unresolved engine with bazarr and redis",
-			subtitle: unsetCfg,
-			bazarr:   true,
-			redis:    true,
-			wantAnalyze: []string{
-				ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameSDHFilter,
-				ProcessorNameBazarrSearch, ProcessorNameBazarrSDHFilter, ProcessorNameTranslationQueue,
-			},
-			wantMerge: duosubsMerge,
-		},
 	}
 
 	for _, tt := range tests {
@@ -247,8 +150,7 @@ func TestNewServicePipelineTopology(t *testing.T) {
 
 func TestNewServiceLLMModeAnalyzerPreservesNativeASS(t *testing.T) {
 	service := newServiceForEngine(t, config.SubtitleConfig{
-		Engine: config.EngineLLM,
-		LLM:    config.LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
+		LLM: config.LLMConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m"},
 	})
 	processor, ok := service.GetAnalyzePipeline().GetProcessors()[0].(*AnalyzerProcessor)
 	if !ok {
@@ -256,15 +158,6 @@ func TestNewServiceLLMModeAnalyzerPreservesNativeASS(t *testing.T) {
 	}
 	if !processor.analyzer.preserveNativeASS {
 		t.Fatal("LLM mode did not enable native ASS preservation")
-	}
-
-	duo := newServiceForEngine(t, config.SubtitleConfig{
-		Engine:  config.EngineDuoSubs,
-		DuoSubs: config.DuoSubsConfig{Mode: "local"},
-	})
-	duoProcessor := duo.GetAnalyzePipeline().GetProcessors()[0].(*AnalyzerProcessor)
-	if duoProcessor.analyzer.preserveNativeASS {
-		t.Fatal("DuoSubs mode must keep SRT extraction")
 	}
 }
 
@@ -334,21 +227,6 @@ func TestAnalyzerExtractionModeSelection(t *testing.T) {
 	assertUniqueTemp(t, analysis.EnglishTrack.ExtractedPath, "eng", "srt")
 	assertUniqueTemp(t, analysis.ChineseTrack.ExtractedPath, "chs", "srt")
 
-	// DuoSubs mode keeps deterministic sidecar names and SRT extraction.
-	analysis = result("ass")
-	duoAnalyzer := NewAnalyzer(nil, nil, nil, nil)
-	if err := duoAnalyzer.ExtractSubtitles(context.Background(), analysis); err != nil {
-		t.Fatalf("ExtractSubtitles: %v", err)
-	}
-	if nativeCalls != 2 || srtCalls != 4 {
-		t.Fatalf("native=%d srt=%d, want 2/4", nativeCalls, srtCalls)
-	}
-	if analysis.EnglishTrack.ExtractedPath != filepath.Join(dir, "Episode.eng.srt") {
-		t.Fatalf("duo extraction path = %q, want deterministic sidecar", analysis.EnglishTrack.ExtractedPath)
-	}
-	if analysis.ChineseTrack.ExtractedPath != filepath.Join(dir, "Episode.chs.srt") {
-		t.Fatalf("duo extraction path = %q, want deterministic sidecar", analysis.ChineseTrack.ExtractedPath)
-	}
 }
 
 // TestAnalyzerLLMExtractionNeverTouchesExistingSidecars verifies the unique
@@ -582,25 +460,6 @@ func TestAnalyzerBatchExtractionSinglePassSuccess(t *testing.T) {
 		t.Fatalf("extracted paths not set on tracks: eng=%q chs=%q", analysis.EnglishTrack.ExtractedPath, analysis.ChineseTrack.ExtractedPath)
 	}
 
-	// DuoSubs mode uses deterministic sidecar paths and SRT codecs in one batch call.
-	duo := NewAnalyzer(nil, nil, nil, nil)
-	duoAnalysis := &AnalysisResult{
-		VideoPath:    videoPath,
-		EnglishTrack: &Track{Index: 2, CodecName: "ass"},
-		ChineseTrack: &Track{Index: 3, CodecName: "ass"},
-	}
-	if err := duo.ExtractSubtitles(context.Background(), duoAnalysis); err != nil {
-		t.Fatalf("ExtractSubtitles(DuoSubs): %v", err)
-	}
-	if calls != 2 || len(gotTracks) != 2 {
-		t.Fatalf("batch calls=%d tracks=%d, want 2/2", calls, len(gotTracks))
-	}
-	if gotTracks[0].Codec != "srt" || gotTracks[0].OutputPath != filepath.Join(dir, "Episode.eng.srt") {
-		t.Fatalf("duo eng batch track = %+v", gotTracks[0])
-	}
-	if gotTracks[1].Codec != "srt" || gotTracks[1].OutputPath != filepath.Join(dir, "Episode.chs.srt") {
-		t.Fatalf("duo chs batch track = %+v", gotTracks[1])
-	}
 }
 
 func TestAnalyzerBatchExtractionFailureCleansUpTempFiles(t *testing.T) {

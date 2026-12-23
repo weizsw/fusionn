@@ -86,10 +86,10 @@ server:
 
 subtitle:
   enabled: true
-  duosubs:
-    model: "sentence-transformers/LaBSE"
-    device: "auto"
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   output_same_dir: true
   english_variants: ["eng", "eng-sdh", "en"]
   chinese_variants: ["zh-Hans", "zh-CN", "chi", "zho"]
@@ -123,14 +123,8 @@ apprise:
 	if !cfg.Subtitle.Enabled {
 		t.Error("Expected subtitle.enabled to be true")
 	}
-	if cfg.Subtitle.DuoSubs.Model != "sentence-transformers/LaBSE" {
-		t.Errorf("Expected model 'sentence-transformers/LaBSE', got %s", cfg.Subtitle.DuoSubs.Model)
-	}
-	if cfg.Subtitle.DuoSubs.Device != "auto" {
-		t.Errorf("Expected device 'auto', got %s", cfg.Subtitle.DuoSubs.Device)
-	}
-	if cfg.Subtitle.DuoSubs.TimeoutMinutes != 10 {
-		t.Errorf("Expected timeout 10, got %d", cfg.Subtitle.DuoSubs.TimeoutMinutes)
+	if cfg.Subtitle.LLM.Model != "group/flash-models" {
+		t.Errorf("Expected model 'group/flash-models', got %s", cfg.Subtitle.LLM.Model)
 	}
 	if !cfg.Subtitle.OutputSameDir {
 		t.Error("Expected output_same_dir to be true")
@@ -261,8 +255,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
 `,
 			expectError: false,
 			validate: func(t *testing.T, cfg *Config) {
@@ -278,8 +274,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   font_embedding:
     enabled: true
     fonts_dir: "` + fontsDir + `"
@@ -305,8 +303,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   font_embedding:
     enabled: true
     fonts_dir: "` + fontsDir + `"
@@ -325,8 +325,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   font_embedding:
     enabled: true
 `,
@@ -339,8 +341,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   font_embedding:
     enabled: true
     fonts_dir: "/nonexistent/path"
@@ -436,15 +440,9 @@ server:
 	}
 }
 
-func TestEngineDefaultsAndLegacyConfig(t *testing.T) {
-	tests := []struct {
-		name       string
-		config     string
-		wantEngine string
-	}{
-		{
-			name: "new config without engine defaults to llm",
-			config: `
+func TestEngineKeyAcceptedOnlyAsLLM(t *testing.T) {
+	// engine: "llm" stays accepted silently; an omitted engine means LLM.
+	_, err := Load(writeConfig(t, `
 server:
   port: 8080
 subtitle:
@@ -452,123 +450,120 @@ subtitle:
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
-    cache_dir: "/tmp/fusionn-cache"
-`,
-			wantEngine: EngineLLM,
-		},
-		{
-			name: "legacy config with duosubs section stays duosubs",
-			config: `
+    cache_enabled: false
+`))
+	if err != nil {
+		t.Fatalf("engine: llm rejected: %v", err)
+	}
+	_, err = Load(writeConfig(t, `
 server:
   port: 8080
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
-`,
-			wantEngine: EngineDuoSubs,
-		},
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
+`))
+	if err != nil {
+		t.Fatalf("omitted engine rejected: %v", err)
+	}
+}
+
+func TestRemovedDuoSubsConfigIsRejected(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		env    string
+	}{
 		{
-			name: "explicit duosubs wins even with llm section",
+			name: "duosubs engine",
 			config: `
 server:
   port: 8080
 subtitle:
   enabled: true
   engine: "duosubs"
-  llm:
-    base_url: "http://127.0.0.1:3425/v1"
-    model: "group/flash-models"
-  duosubs:
-    timeout_minutes: 10
 `,
-			wantEngine: EngineDuoSubs,
 		},
 		{
-			name: "explicit llm with legacy duosubs section",
+			name: "bogus engine",
 			config: `
 server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
-  llm:
-    base_url: "http://127.0.0.1:3425/v1"
-    model: "group/flash-models"
-    cache_dir: "/tmp/fusionn-cache"
-  duosubs:
-    timeout_minutes: 10
+  engine: "bogus"
 `,
-			wantEngine: EngineLLM,
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(writeConfig(t, tt.config))
-			if err != nil {
-				t.Fatalf("Load() error = %v", err)
-			}
-			if cfg.Subtitle.Engine != tt.wantEngine {
-				t.Fatalf("Engine = %q, want %q", cfg.Subtitle.Engine, tt.wantEngine)
-			}
-		})
-	}
-}
-
-func TestEngineEnvOverride(t *testing.T) {
-	t.Setenv("FUSIONN_SUBTITLE_ENGINE", "duosubs")
-
-	cfg, err := Load(writeConfig(t, `
+		{
+			name: "duosubs section",
+			config: `
 server:
   port: 8080
 subtitle:
   enabled: true
   duosubs:
     timeout_minutes: 10
-`))
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+`,
+		},
+		{
+			name: "duosubs section with llm engine",
+			config: `
+server:
+  port: 8080
+subtitle:
+  enabled: true
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
+  duosubs:
+    timeout_minutes: 10
+`,
+		},
+		{
+			name: "duosubs engine from env",
+			config: `
+server:
+  port: 8080
+subtitle:
+  enabled: true
+`,
+			env: "duosubs",
+		},
 	}
-	if cfg.Subtitle.Engine != EngineDuoSubs {
-		t.Fatalf("Engine = %q, want %q", cfg.Subtitle.Engine, EngineDuoSubs)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv("FUSIONN_SUBTITLE_ENGINE", tc.env)
+			}
+			_, err := Load(writeConfig(t, tc.config))
+			if err == nil {
+				t.Fatal("Expected an error for removed DuoSubs config")
+			}
+			if !strings.Contains(err.Error(), "DuoSubs was removed") {
+				t.Fatalf("Load() error = %v, want a DuoSubs removal message", err)
+			}
+		})
 	}
 }
 
-func TestEngineInvalidValue(t *testing.T) {
+func TestEngineEnvOverrideLLMIsAccepted(t *testing.T) {
+	t.Setenv("FUSIONN_SUBTITLE_ENGINE", "llm")
+
 	_, err := Load(writeConfig(t, `
 server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "bogus"
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
 `))
-	if err == nil {
-		t.Fatal("Expected error for unknown engine")
-	}
-}
-
-// EffectiveEngine is the rule for directly constructed configs, which may carry
-// an unset, padded or mixed-case engine.
-func TestEffectiveEngine(t *testing.T) {
-	tests := []struct {
-		name   string
-		engine string
-		want   string
-	}{
-		{name: "empty keeps the legacy DuoSubs behavior", engine: "", want: EngineDuoSubs},
-		{name: "whitespace only", engine: "  ", want: EngineDuoSubs},
-		{name: "explicit llm", engine: EngineLLM, want: EngineLLM},
-		{name: "explicit duosubs", engine: EngineDuoSubs, want: EngineDuoSubs},
-		{name: "padded mixed case", engine: "  LLM\t", want: EngineLLM},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := EffectiveEngine(tt.engine); got != tt.want {
-				t.Errorf("EffectiveEngine(%q) = %q, want %q", tt.engine, got, tt.want)
-			}
-		})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
 	}
 }
 
@@ -693,35 +688,13 @@ subtitle:
 	}
 }
 
-func TestValidationOnlyForSelectedEngine(t *testing.T) {
-	t.Run("duosubs selected ignores invalid llm", func(t *testing.T) {
-		cfg, err := Load(writeConfig(t, `
-server:
-  port: 8080
-subtitle:
-  enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
-  llm:
-    base_url: ""
-    model: ""
-`))
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-		if cfg.Subtitle.Engine != EngineDuoSubs {
-			t.Fatalf("Engine = %q", cfg.Subtitle.Engine)
-		}
-	})
-
-	t.Run("llm selected ignores missing duosubs timeout", func(t *testing.T) {
+func TestLLMValidation(t *testing.T) {
+	t.Run("llm selected ignores optional fields", func(t *testing.T) {
 		_, err := Load(writeConfig(t, `
 server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -738,7 +711,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     model: "group/flash-models"
     cache_dir: "/tmp/fusionn-cache"
@@ -754,7 +726,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "127.0.0.1:3425"
     model: "group/flash-models"
@@ -771,7 +742,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -789,7 +759,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -805,7 +774,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -822,7 +790,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -840,7 +807,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -861,7 +827,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
@@ -881,9 +846,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
 `))
@@ -934,9 +900,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
     primary_font: "WenQuanYi Micro Hei"
@@ -990,9 +957,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
     primary_size: 20
@@ -1028,9 +996,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
     play_res_y: 1080
@@ -1071,9 +1040,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
 `+tt.style+"\n"))
 			if tt.wantErr && err == nil {
@@ -1114,9 +1084,6 @@ subtitle:
 	}
 	defer mgr.Stop()
 
-	if got := mgr.Get().Subtitle.Engine; got != EngineLLM {
-		t.Fatalf("initial engine = %q, want %q", got, EngineLLM)
-	}
 	if got := mgr.Get().Subtitle.ASSStyle.PrimaryFont; got != "Old Font" {
 		t.Fatalf("initial primary_font = %q, want Old Font", got)
 	}
@@ -1127,15 +1094,17 @@ subtitle:
 	})
 
 	// Rewriting without the llm section must not retain the old LLM values;
-	// the legacy duosubs section now selects the duosubs engine.
+	// the updated file now uses the default (disabled) style.
 	time.Sleep(100 * time.Millisecond)
 	updated := `
 server:
   port: 9090
 subtitle:
   enabled: true
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
 `
 	if err := os.WriteFile(configPath, []byte(updated), 0644); err != nil {
 		t.Fatalf("Failed to update config: %v", err)
@@ -1143,10 +1112,10 @@ subtitle:
 
 	select {
 	case cfg := <-changed:
-		if cfg.Subtitle.Engine != EngineDuoSubs {
-			t.Errorf("reloaded engine = %q, want %q", cfg.Subtitle.Engine, EngineDuoSubs)
+		if cfg.Subtitle.LLM.Model != "group/flash-models" {
+			t.Errorf("reloaded model = %q", cfg.Subtitle.LLM.Model)
 		}
-		if cfg.Subtitle.LLM.BaseURL != "" || cfg.Subtitle.LLM.Model != "" || cfg.Subtitle.LLM.CacheDir != "" {
+		if cfg.Subtitle.LLM.CacheDir != "" {
 			t.Errorf("reloaded config retained stale LLM values: %+v", cfg.Subtitle.LLM)
 		}
 		if cfg.Subtitle.ASSStyle.PrimaryFont != "PingFang SC" {
@@ -1271,9 +1240,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
 `))
@@ -1290,20 +1260,15 @@ subtitle:
 }
 
 func TestExampleConfigLoads(t *testing.T) {
-	cfg, err := Load("../../config/config.example.yaml")
-	if err != nil {
+	if _, err := Load("../../config/config.example.yaml"); err != nil {
 		t.Fatalf("config.example.yaml does not load: %v", err)
-	}
-	if cfg.Subtitle.Engine != EngineLLM {
-		t.Errorf("example engine = %q, want %q", cfg.Subtitle.Engine, EngineLLM)
 	}
 }
 
-func TestEngineEnvOverrideWithoutDuosubsSection(t *testing.T) {
-	// An environment-only engine must bind even though unset keys have defaults.
+func TestEngineEnvOverrideWithLLM(t *testing.T) {
 	t.Setenv("FUSIONN_SUBTITLE_ENGINE", "llm")
 
-	cfg, err := Load(writeConfig(t, `
+	_, err := Load(writeConfig(t, `
 server:
   port: 8080
 subtitle:
@@ -1311,13 +1276,10 @@ subtitle:
   llm:
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
-    cache_dir: "/tmp/fusionn-cache"
+    cache_enabled: false
 `))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
-	}
-	if cfg.Subtitle.Engine != EngineLLM {
-		t.Fatalf("Engine = %q, want %q", cfg.Subtitle.Engine, EngineLLM)
 	}
 }
 
@@ -1329,9 +1291,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
     primary_size: 20
@@ -1356,9 +1319,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
 `))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -1378,9 +1342,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: false
     primary_font: ""
@@ -1410,7 +1375,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "`+tt.baseURL+`"
     model: "group/flash-models"
@@ -1437,7 +1401,6 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "llm"
   llm:
     base_url: "`+baseURL+`"
     model: "group/flash-models"
@@ -1458,9 +1421,10 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  engine: "duosubs"
-  duosubs:
-    timeout_minutes: 10
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
   ass_style:
     enabled: true
     play_res_x: 1280

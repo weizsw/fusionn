@@ -83,10 +83,9 @@ func TestPipelineFailureNamesTheStep(t *testing.T) {
 // Processor names are the step values, so they follow the field value style.
 func TestProcessorNamesAreSnakeCase(t *testing.T) {
 	names := []string{
-		ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameConversion, ProcessorNameMerger,
+		ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameMerger,
 		ProcessorNameStyle, ProcessorNameFontEmbedding, ProcessorNameOutput, ProcessorNameNotification,
-		ProcessorNameCleanup, ProcessorNameSDHFilter, ProcessorNameBazarrSDHFilter,
-		ProcessorNameTranslationQueue, ProcessorNameBazarrSearch, ProcessorNameDualLanguage,
+		ProcessorNameCleanup, ProcessorNameTranslationQueue, ProcessorNameBazarrSearch, ProcessorNameDualLanguage,
 	}
 	snake := regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 	seen := map[string]bool{}

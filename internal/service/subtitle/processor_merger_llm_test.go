@@ -199,10 +199,8 @@ func llmStyleConfig() config.ASSStyleConfig {
 func newLLMTestProcessor(t *testing.T, llm config.LLMConfig) *MergerProcessor {
 	t.Helper()
 	processor, err := NewConfiguredMergerProcessor(config.SubtitleConfig{
-		Engine:   config.EngineLLM,
 		LLM:      llm,
 		ASSStyle: llmStyleConfig(),
-		DuoSubs:  config.DuoSubsConfig{Mode: "http", HTTPURL: "http://127.0.0.1:1"},
 	})
 	if err != nil {
 		t.Fatalf("NewConfiguredMergerProcessor: %v", err)
@@ -210,58 +208,14 @@ func newLLMTestProcessor(t *testing.T, llm config.LLMConfig) *MergerProcessor {
 	return processor
 }
 
-func TestConfiguredMergerProcessorSelectsOnlyEngineDependency(t *testing.T) {
-	t.Run("llm never initializes duosubs", func(t *testing.T) {
-		// The DuoSubs config is intentionally invalid for HTTP mode. Selecting
-		// the LLM engine must not read or validate it.
-		processor, err := NewConfiguredMergerProcessor(config.SubtitleConfig{
-			Engine:  config.EngineLLM,
-			DuoSubs: config.DuoSubsConfig{Mode: "http"},
-		})
-		if err != nil {
-			t.Fatalf("NewConfiguredMergerProcessor() error = %v", err)
-		}
-		if processor.duosubsExecutor != nil {
-			t.Fatal("LLM engine initialized a DuoSubs executor")
-		}
-		if processor.llmEngine == nil {
-			t.Fatal("LLM engine was not initialized")
-		}
-	})
-
-	t.Run("duosubs does not initialize llm", func(t *testing.T) {
-		processor, err := NewConfiguredMergerProcessor(config.SubtitleConfig{
-			Engine:  config.EngineDuoSubs,
-			DuoSubs: config.DuoSubsConfig{Mode: "local"},
-		})
-		if err != nil {
-			t.Fatalf("NewConfiguredMergerProcessor() error = %v", err)
-		}
-		if processor.llmEngine != nil {
-			t.Fatal("DuoSubs engine initialized an LLM engine")
-		}
-		if processor.duosubsExecutor == nil {
-			t.Fatal("DuoSubs executor was not initialized")
-		}
-	})
-
-	t.Run("empty engine keeps legacy duosubs", func(t *testing.T) {
-		processor, err := NewConfiguredMergerProcessor(config.SubtitleConfig{
-			DuoSubs: config.DuoSubsConfig{Mode: "local"},
-		})
-		if err != nil {
-			t.Fatalf("NewConfiguredMergerProcessor() error = %v", err)
-		}
-		if processor.engine != config.EngineDuoSubs {
-			t.Fatalf("engine = %q, want %q", processor.engine, config.EngineDuoSubs)
-		}
-	})
-
-	t.Run("unknown engine is rejected", func(t *testing.T) {
-		if _, err := NewConfiguredMergerProcessor(config.SubtitleConfig{Engine: "bogus"}); err == nil {
-			t.Fatal("expected an error for an unknown engine")
-		}
-	})
+func TestConfiguredMergerProcessorInitializesLLMEngine(t *testing.T) {
+	processor, err := NewConfiguredMergerProcessor(config.SubtitleConfig{})
+	if err != nil {
+		t.Fatalf("NewConfiguredMergerProcessor() error = %v", err)
+	}
+	if processor.llmEngine == nil {
+		t.Fatal("LLM engine was not initialized")
+	}
 }
 
 func TestLLMMergerProcessWritesArtifactsAndMarksStyled(t *testing.T) {

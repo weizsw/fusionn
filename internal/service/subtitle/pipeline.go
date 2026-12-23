@@ -20,15 +20,12 @@ const (
 const (
 	ProcessorNameAnalyzer         = "analyzer"
 	ProcessorNameExtractor        = "extractor"
-	ProcessorNameConversion       = "conversion"
 	ProcessorNameMerger           = "merger"
 	ProcessorNameStyle            = "style"
 	ProcessorNameFontEmbedding    = "font_embedding"
 	ProcessorNameOutput           = "output"
 	ProcessorNameNotification     = "notification"
 	ProcessorNameCleanup          = "cleanup"
-	ProcessorNameSDHFilter        = "sdh_filter"
-	ProcessorNameBazarrSDHFilter  = "bazarr_sdh_filter"
 	ProcessorNameTranslationQueue = "translation_queue"
 	ProcessorNameBazarrSearch     = "bazarr_search"
 	ProcessorNameDualLanguage     = "dual_language"
@@ -165,9 +162,8 @@ func (p *Pipeline) GetProcessors() []Processor {
 //
 // 1. AnalyzerProcessor - Detect subtitle tracks
 // 2. ExtractorProcessor - Extract subtitles to SRT files
-// 3. ConversionProcessor - Traditional → Simplified Chinese (OpenCC)
-// 4. MergerProcessor - Merge English + Chinese (DuoSubs)
-// 5. StyleProcessor - Modify ASS styles (FUTURE)
+// 3. MergerProcessor - Merge English + Chinese
+// 4. StyleProcessor - Modify ASS styles (FUTURE)
 // 6. TimingProcessor - Adjust subtitle timing (FUTURE)
 // 7. FilterProcessor - Remove ads/credits (FUTURE)
 // 8. OutputProcessor - Copy to final destination

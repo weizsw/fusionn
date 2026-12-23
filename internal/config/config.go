@@ -17,14 +17,6 @@ import (
 	"github.com/fusionn/pkg/logger"
 )
 
-// Subtitle merge engine identifiers.
-const (
-	// EngineLLM merges subtitles with LLM-produced ID mappings.
-	EngineLLM = "llm"
-	// EngineDuoSubs merges subtitles with the legacy DuoSubs aligner.
-	EngineDuoSubs = "duosubs"
-)
-
 // Supported LLM response formats.
 const (
 	ResponseFormatJSONObject = "json_object"
@@ -53,8 +45,6 @@ type ServerConfig struct {
 // SubtitleConfig holds subtitle processing settings.
 type SubtitleConfig struct {
 	Enabled             bool                `mapstructure:"enabled"`
-	Engine              string              `mapstructure:"engine"` // "llm" or "duosubs"
-	DuoSubs             DuoSubsConfig       `mapstructure:"duosubs"`
 	LLM                 LLMConfig           `mapstructure:"llm"`
 	OutputSameDir       bool                `mapstructure:"output_same_dir"`
 	EnglishVariants     []string            `mapstructure:"english_variants"`
@@ -64,19 +54,6 @@ type SubtitleConfig struct {
 	OpenCC              OpenCCConfig        `mapstructure:"opencc"`
 	ASSStyle            ASSStyleConfig      `mapstructure:"ass_style"`
 	FontEmbedding       FontEmbeddingConfig `mapstructure:"font_embedding"`
-}
-
-// DuoSubsConfig holds DuoSubs settings.
-type DuoSubsConfig struct {
-	Mode           string `mapstructure:"mode"` // "local" or "http"
-	Model          string `mapstructure:"model"`
-	Device         string `mapstructure:"device"`
-	TimeoutMinutes int    `mapstructure:"timeout_minutes"`
-
-	// HTTP mode settings
-	HTTPURL             string `mapstructure:"http_url"`
-	HTTPContainerPrefix string `mapstructure:"http_container_prefix"`
-	HTTPHostPrefix      string `mapstructure:"http_host_prefix"`
 }
 
 // LLMConfig holds native Go LLM subtitle merge settings.
@@ -319,7 +296,7 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Subtitle.Enabled {
-		if err := c.Subtitle.validateSelectedEngine(); err != nil {
+		if err := c.Subtitle.LLM.validate(); err != nil {
 			return err
 		}
 
@@ -344,22 +321,6 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	return nil
-}
-
-// validateSelectedEngine validates only the engine that will actually run.
-func (c *SubtitleConfig) validateSelectedEngine() error {
-	switch c.Engine {
-	case EngineDuoSubs, "":
-		// Model is optional - DuoSubs will use its default (LaBSE) if empty.
-		if c.DuoSubs.TimeoutMinutes <= 0 {
-			return fmt.Errorf("subtitle.duosubs.timeout_minutes must be positive")
-		}
-	case EngineLLM:
-		return c.LLM.validate()
-	default:
-		return fmt.Errorf("subtitle.engine must be %q or %q, got %q", EngineLLM, EngineDuoSubs, c.Engine)
-	}
 	return nil
 }
 
@@ -579,7 +540,9 @@ func loadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 
-	cfg.Subtitle.Engine = resolveEngine(v, cfg.Subtitle.Engine)
+	if err := rejectRemovedDuoSubsConfig(v); err != nil {
+		return nil, err
+	}
 	migrateLegacyStyle(v, &cfg.Subtitle.ASSStyle)
 
 	if err := cfg.Validate(); err != nil {
@@ -593,11 +556,6 @@ func loadConfig(path string) (*Config, error) {
 // defaults are still registered so FUSIONN_* environment overrides bind during
 // Unmarshal; explicit file values (including false and 0) always win.
 func setDefaults(v *viper.Viper) {
-	// Registering an empty default lets FUSIONN_SUBTITLE_ENGINE bind during
-	// Unmarshal. An empty resolved value then falls through to the legacy
-	// detection in resolveEngine.
-	v.SetDefault("subtitle.engine", "")
-
 	v.SetDefault("subtitle.llm.base_url", "")
 	v.SetDefault("subtitle.llm.model", "")
 	v.SetDefault("subtitle.llm.api_key", "")
@@ -646,29 +604,24 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("subtitle.ass_style.collision_gap", 12)
 }
 
-// EffectiveEngine resolves the engine of a config that may not have gone
-// through Load. An unresolved empty engine keeps the legacy DuoSubs behavior.
-// resolveEngine is the file-loading rule and always resolves a value.
-func EffectiveEngine(engine string) string {
-	engine = strings.ToLower(strings.TrimSpace(engine))
-	if engine == "" {
-		return EngineDuoSubs
-	}
-	return engine
-}
-
-// resolveEngine applies engine defaults while preserving explicit values.
-// Explicit engine (file or environment) wins; otherwise a legacy config that
-// contains a duosubs section keeps duosubs, and new configs use llm.
-func resolveEngine(v *viper.Viper, raw string) string {
-	engine := strings.ToLower(strings.TrimSpace(raw))
-	if engine != "" {
-		return engine
-	}
+// rejectRemovedDuoSubsConfig rejects config files or environment overrides
+// that still select the removed DuoSubs engine. The engine key is gone, and
+// LLM merge is the only engine; engine: "llm" is accepted silently.
+func rejectRemovedDuoSubsConfig(v *viper.Viper) error {
 	if v.InConfig("subtitle.duosubs") {
-		return EngineDuoSubs
+		return fmt.Errorf("DuoSubs was removed; delete the subtitle.duosubs section from the config")
 	}
-	return EngineLLM
+	engine := ""
+	if v.InConfig("subtitle.engine") {
+		engine = v.GetString("subtitle.engine")
+	}
+	if env, ok := os.LookupEnv("FUSIONN_SUBTITLE_ENGINE"); ok && strings.TrimSpace(env) != "" {
+		engine = env
+	}
+	if engine != "" && !strings.EqualFold(strings.TrimSpace(engine), "llm") {
+		return fmt.Errorf("subtitle.engine %q is no longer supported because DuoSubs was removed; delete subtitle.engine from the config", engine)
+	}
+	return nil
 }
 
 // fieldExplicit reports whether a key was set in the file or environment

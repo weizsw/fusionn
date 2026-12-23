@@ -2,8 +2,6 @@ package subtitle
 
 import (
 	"testing"
-
-	"github.com/fusionn/internal/config"
 )
 
 func TestExtractorProcessor_SetsNeedsConversionFlag(t *testing.T) {
@@ -77,113 +75,6 @@ func TestExtractorProcessor_SetsNeedsConversionFlag(t *testing.T) {
 				t.Error("ChineseSubPath not set when Chinese track exists")
 			}
 		})
-	}
-}
-
-func TestConversionProcessor_ShouldRun(t *testing.T) {
-	// Test that ConversionProcessor correctly checks NeedsConversion flag
-	// This is critical for the merge pipeline where Analysis is not available
-	tests := []struct {
-		name            string
-		openccEnabled   bool
-		chineseSubPath  string
-		needsConversion bool
-		analysisPresent bool
-		want            bool
-	}{
-		{
-			name:            "All conditions met",
-			openccEnabled:   true,
-			chineseSubPath:  "/tmp/chinese.srt",
-			needsConversion: true,
-			analysisPresent: false, // Important: merge pipeline has no analysis
-			want:            true,
-		},
-		{
-			name:            "OpenCC disabled",
-			openccEnabled:   false,
-			chineseSubPath:  "/tmp/chinese.srt",
-			needsConversion: true,
-			analysisPresent: false,
-			want:            false,
-		},
-		{
-			name:            "No Chinese subtitle",
-			openccEnabled:   true,
-			chineseSubPath:  "",
-			needsConversion: true,
-			analysisPresent: false,
-			want:            false,
-		},
-		{
-			name:            "No conversion needed",
-			openccEnabled:   true,
-			chineseSubPath:  "/tmp/chinese.srt",
-			needsConversion: false,
-			analysisPresent: false,
-			want:            false,
-		},
-		{
-			name:            "Merge pipeline scenario - flag set, no analysis",
-			openccEnabled:   true,
-			chineseSubPath:  "/tmp/chinese.srt",
-			needsConversion: true,
-			analysisPresent: false, // This is the key test case!
-			want:            true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			processor := NewConversionProcessor(config.OpenCCConfig{
-				Enabled: tt.openccEnabled,
-				Config:  "t2s.json",
-			})
-
-			pctx := &ProcessingContext{
-				ChineseSubPath:  tt.chineseSubPath,
-				NeedsConversion: tt.needsConversion,
-			}
-
-			// Optionally add analysis (should not be required for ShouldRun)
-			if tt.analysisPresent {
-				pctx.Analysis = &AnalysisResult{
-					ChineseTrack: &Track{
-						NeedsConversion: tt.needsConversion,
-					},
-				}
-			}
-
-			got := processor.ShouldRun(pctx)
-			if got != tt.want {
-				t.Errorf("ShouldRun() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestConversionProcessor_WorksInMergePipeline(t *testing.T) {
-	// Integration test: Simulate merge pipeline where Analysis is nil
-	// This is the exact scenario that was failing before the fix
-
-	processor := NewConversionProcessor(config.OpenCCConfig{
-		Enabled: true,
-		Config:  "t2s.json",
-	})
-
-	// Simulate merge pipeline context (no Analysis, only flags)
-	pctx := &ProcessingContext{
-		VideoPath:       "/test/video.mkv",
-		ChineseSubPath:  "/tmp/chinese.srt",
-		EnglishSubPath:  "/tmp/english.srt",
-		NeedsConversion: true, // Set by ExtractorProcessor in analyze pipeline
-		Analysis:        nil,  // Not available in merge pipeline!
-	}
-
-	// ShouldRun should return true even without Analysis
-	if !processor.ShouldRun(pctx) {
-		t.Error("ShouldRun() = false in merge pipeline, want true")
-		t.Error("ConversionProcessor should work without Analysis context")
 	}
 }
 

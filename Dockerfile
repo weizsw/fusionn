@@ -22,19 +22,14 @@ FROM debian:trixie-slim
 
 WORKDIR /app
 
-# Install runtime dependencies including Python for cleanit
+# Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     tzdata \
-    python3 \
-    python3-pip \
     ffmpeg \
     opencc \
     wget \
     && rm -rf /var/lib/apt/lists/*
-
-# Install Python package for SDH subtitle filtering.
-RUN pip3 install --no-cache-dir cleanit --break-system-packages
 
 # Download fusionn-font binary from GitHub releases
 ARG FUSIONN_FONT_VERSION=v1.0.7
@@ -52,7 +47,6 @@ RUN case ${TARGETARCH} in \
 
 # Copy Go binary
 COPY --from=go-builder /app/fusionn .
-# LLM merging is native Go; Python/cleanit above is only used by the legacy path.
 
 # Create data directories
 RUN mkdir -p /data

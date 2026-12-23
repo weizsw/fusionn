@@ -111,8 +111,8 @@ func removeMergeInput(ctx context.Context, log logger.Logger, path string) {
 
 // sweepStaleTempFiles removes the temp entries an interrupted job left in the
 // video's own directory. It lists that directory only, without recursion, and
-// matches the fusionn-specific prefixes only, so a Bazarr download and the
-// DuoSubs <video>.eng.srt/<video>.chs.srt sidecars are never touched. Errors
+// matches the fusionn-specific prefixes only, so a Bazarr download and any
+// user sidecars are never touched. Errors
 // are a WARN and never fail the job.
 func sweepStaleTempFiles(ctx context.Context, videoPath string) {
 	log := logger.Component("cleanup")

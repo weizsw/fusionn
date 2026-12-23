@@ -17,15 +17,10 @@ server:
 subtitle:
   enabled: false # Set to true to enable subtitle merging
 
-  # Merge engine:
-  # - "llm": native Go ID-mapping merge (Chinese line above English; model only
-  #          returns subtitle ID links, text is always copied from the sources)
-  # - "duosubs": legacy DuoSubs semantic aligner
-  # Omit this key in an existing config to keep "duosubs" when a duosubs section
-  # is present; brand-new configs default to "llm".
-  engine: "llm"
+  # Merge engine: native Go ID-mapping merge (Chinese line above English; model
+  # only returns subtitle ID links, text is always copied from the sources).
 
-  # LLM engine settings (used when engine: "llm")
+  # LLM engine settings
   llm:
     # OpenAI-compatible base URL, e.g. http://127.0.0.1:3425/v1
     # Inside Docker, localhost is the container: use a reachable host name/IP.
@@ -77,25 +72,6 @@ subtitle:
     # Docker Compose supplies http://word-align:8767 through the environment.
     word_align_url: ""
 
-  # DuoSubs settings for semantic subtitle alignment
-  # Only validated and used when engine: "duosubs".
-  duosubs:
-    mode: "local"  # "local" or "http"
-                   # - "local": Execute duosubs binary in container (CPU-only on macOS Docker)
-                   # - "http": Call duosubs-service on host (enables Metal GPU on macOS)
-
-    model: "sentence-transformers/LaBSE" # Multilingual embedding model (~2GB)
-                                          # Leave empty ("") to use DuoSubs default (LaBSE)
-                                          # First run downloads model to HuggingFace cache
-    device: "auto" # "auto", "cuda", "cpu" (only applies to local mode)
-    timeout_minutes: 10
-
-    # HTTP mode settings (required if mode: "http")
-    http_url: "http://host.docker.internal:8765"  # URL to duosubs-service on host
-    http_container_prefix: "/data"                # Container path prefix (where media is mounted in container)
-    http_host_prefix: "/Users/you/media"          # Host path prefix (actual media location on your Mac)
-                                                   # These MUST match your Docker volume mount!
-
   # Output: save merged subtitle to same directory as video file
   output_same_dir: true
 
@@ -113,7 +89,7 @@ subtitle:
     enabled: true
     config: "t2s.json"
 
-  # ASS styling: shared by both engines.
+  # ASS styling: shared by the LLM renderer and the already-bilingual path.
   # Values use play_res_x x play_res_y script coordinates. Defaults target a
   # 1920x1080 canvas; the processor keeps the same relative size and bottom
   # distance on a centered 16:9 playback canvas, including player letterbox bars.
@@ -197,35 +173,7 @@ bazarr:
 #   -v ./config.yaml:/app/config/config.yaml:ro \
 #   -v ./data:/data \
 #   -v /path/to/media:/media \
-#   -v huggingface-cache:/root/.cache/huggingface \
 #   fusionn
-#
-# ════════════════════════════════════════════════════════════════════════════
-# DUOSUBS MODEL CACHING (Docker)
-# ════════════════════════════════════════════════════════════════════════════
-#
-# DuoSubs downloads sentence-transformer models from HuggingFace (~2GB for LaBSE).
-# To persist models across container restarts, mount the HuggingFace cache:
-#
-# In docker-compose.yaml:
-#   volumes:
-#     - huggingface-cache:/root/.cache/huggingface
-#
-#   volumes:
-#     huggingface-cache:
-#
-# **First Run Behavior:**
-# - Downloads LaBSE model (~2GB, takes 5-10 minutes)
-# - Stores in /root/.cache/huggingface inside container
-#
-# **Subsequent Runs:**
-# - Uses cached model (instant startup)
-# - No re-download needed
-#
-# **Custom Cache Directory:**
-# To use a host directory instead of Docker volume:
-#   volumes:
-#     - /path/to/custom/cache:/root/.cache/huggingface
 #
 # ════════════════════════════════════════════════════════════════════════════
 # API ENDPOINTS

@@ -8,7 +8,7 @@
 
 ## 使用与切换
 
-完整参数见 [config.example.yaml](../config/config.example.yaml)。新配置默认 `subtitle.engine: llm`；启用字幕时需填写连接和模型。已有配置若含 `subtitle.duosubs` 段而没有 engine，仍选择 DuoSubs；显式 engine（包括环境覆盖）优先。
+配置参数见 [config.example.yaml](../config/config.example.yaml)。启用字幕时需填写连接和模型。
 
 ```yaml
 subtitle:
@@ -42,22 +42,7 @@ subtitle:
 
 主机直接运行时可使用 `http://127.0.0.1:3425/v1`；Docker 内 localhost 指容器本身。Docker Desktop 可使用 `host.docker.internal`，Linux 需配置可达的主机地址或容器网络。不在 URL 中放 userinfo、query 密钥或 fragment，配置会拒绝它们。`api_key_env` 指定但变量未设置时明确报错，不静默退回明文 key；离线 mapping 导入不要求密钥。实际密钥通过部署环境注入，不能写入仓库。
 
-切回 DuoSubs：
-
-```yaml
-subtitle:
-  engine: duosubs
-  duosubs:
-    mode: http
-    http_url: http://host.docker.internal:8765
-    http_container_prefix: /data
-    http_host_prefix: /Volumes/External/media
-    timeout_minutes: 10
-```
-
-只有选中的引擎才初始化和验证依赖。LLM 不需要 DuoSubs/embedding 模型；DuoSubs 不要求 LLM 连接或认证。DuoSubs local/http 两种已有模式保留；当前 fusionn 镜像并不安装本地 duosubs，local 模式需自己提供可执行文件或使用原来的部署。Go LLM 解析/渲染不需要 pysubs2；镜像中的 Python/cleanit 仍用于原有 DuoSubs SDH 清理路径，LLM 模式跳过该清理以保留单边内容。
-
-配置管理器仍会检测文件变化，但服务和队列 worker 在启动时捕获配置。**修改 engine、模型、连接、缓存或样式后需重启 fusionn**；不能把“文件加载成功”理解为运行合并器已热切换。
+配置管理器仍会检测文件变化，但服务和队列 worker 在启动时捕获配置。**修改模型、连接、缓存或样式后需重启 fusionn**；不能把“文件加载成功”理解为运行合并器已热切换。
 
 ## 正常生产流程
 
@@ -108,7 +93,7 @@ subtitle:
 | line_height_ratio | 1.23 |
 | block_padding / collision_gap | 16 / 12 |
 
-默认 `ass_style.enabled: true`，省略字段也真实生效；显式 false/0 不被默认值覆盖。关闭自定义样式时，LLM 仍需基础结构样式供事件引用，使用 Arial/白色等中性外观；DuoSubs/已有双语路径则跳过 StyleProcessor。零边距、零描边、零阴影合法。字体必须存在或通过原 font embedding 功能嵌入；Linux/电视不保证有苹方和 Helvetica，可改用 Noto Sans CJK SC / DejaVu Sans，并挂载对应字体。
+默认 `ass_style.enabled: true`，省略字段也真实生效；显式 false/0 不被默认值覆盖。关闭自定义样式时，LLM 仍需基础结构样式供事件引用，使用 Arial/白色等中性外观；已有双语路径则跳过样式修改。零边距、零描边、零阴影合法。字体必须存在或通过原 font embedding 功能嵌入；Linux/电视不保证有苹方和 Helvetica，可改用 Noto Sans CJK SC / DejaVu Sans，并挂载对应字体。
 
 普通换行先展平，再按配置中的 `en_chars`、`zh_chars` 判断长度。单条源字幕原本只有一行时，允许超出上限，保留整句，不新增时间切点或强制字符换行，也不请求词级对齐。该例外只认单条源字幕，不能用于多条字幕拼接后的长句。短句继续按原间隔和跨度条件合并；M:N 中文拼接后超限或不满足合并条件时，优先恢复源中文片段，复用有效内部起点，外框仍锁定英文。接受某一片中英文语义顺序不同，不交换或改写源文字。短中文仍可跨英文切片保持。
 
@@ -185,7 +170,7 @@ Go 优先选择带英文语言标签的音轨，否则使用第一个音轨；�
 margin' = round((margin × C / PlayResY - (C-H)/2) / (H/PlayResY))
 ```
 
-只在宽片应用，普通 16:9、4:3 保持配置值；未知尺寸安全 fallback。LLM 的显式坐标、整组锚点与行高同步换算，底部字幕可进入播放器新增的黑边，顶部层采用同一参考画布边距；原生 pos 保留其帧内相对位置。StyleProcessor 为 DuoSubs/已有双语保留所有未知样式，定义 Default/Default_1/Eng/TopDefault/TopEng 共享样式，并把旧 PlayRes 的 pos/move 坐标换算到新画布，不直接丢掉原头和样式。
+只在宽片应用，普通 16:9、4:3 保持配置值；未知尺寸安全 fallback。LLM 的显式坐标、整组锚点与行高同步换算，底部字幕可进入播放器新增的黑边，顶部层采用同一参考画布边距；原生 pos 保留其帧内相对位置。已有双语字幕由 StyleProcessor 保留所有未知样式，定义 Default/Default_1/Eng/TopDefault/TopEng 共享样式，并把旧 PlayRes 的 pos/move 坐标换算到新画布，不直接丢掉原头和样式。
 
 | 编码尺寸 | 字号缩放 | 默认边距 32 换算 |
 | --- | ---: | ---: |

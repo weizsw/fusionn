@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -27,71 +26,29 @@ const (
 	llmArtifactDirName = "llm-alignment"
 )
 
-// MergerProcessor merges English and Chinese subtitles with the configured
-// engine: the legacy DuoSubs aligner or the native ID-mapping LLM renderer.
+// MergerProcessor merges English and Chinese subtitles with the native
+// ID-mapping LLM renderer.
 type MergerProcessor struct {
-	engine          string
-	duosubsExecutor *executor.DuoSubsConfig
-	llmEngine       *subtitlellm.Engine
-	llmConfig       config.LLMConfig
-	styleConfig     config.ASSStyleConfig
-	openccConfig    config.OpenCCConfig
-	convertOpenCC   func(ctx context.Context, inputPath, outputPath, configName string) error
-	probe           func(context.Context, string) (*executor.FFProbeOutput, error)
-	alignWords      func(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error)
+	llmEngine     *subtitlellm.Engine
+	llmConfig     config.LLMConfig
+	styleConfig   config.ASSStyleConfig
+	openccConfig  config.OpenCCConfig
+	convertOpenCC func(ctx context.Context, inputPath, outputPath, configName string) error
+	probe         func(context.Context, string) (*executor.FFProbeOutput, error)
+	alignWords    func(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error)
 }
 
-// NewMergerProcessor creates a legacy DuoSubs merger processor.
-func NewMergerProcessor(cfg config.DuoSubsConfig) (*MergerProcessor, error) {
-	return NewConfiguredMergerProcessor(config.SubtitleConfig{
-		Engine:  config.EngineDuoSubs,
-		DuoSubs: cfg,
-	})
-}
-
-// NewConfiguredMergerProcessor creates the merger selected by
-// subtitle.engine. Only the selected engine's dependency is initialized: a
-// selected LLM engine never constructs the DuoSubs executor, and a selected
-// DuoSubs engine never constructs the LLM engine.
+// NewConfiguredMergerProcessor creates the LLM merger processor.
 func NewConfiguredMergerProcessor(cfg config.SubtitleConfig) (*MergerProcessor, error) {
-	engine := config.EffectiveEngine(cfg.Engine)
-
-	switch engine {
-	case config.EngineDuoSubs:
-		execCfg := executor.DuoSubsConfig{
-			Mode:                executor.DuoSubsMode(cfg.DuoSubs.Mode),
-			Model:               cfg.DuoSubs.Model,
-			Device:              cfg.DuoSubs.Device,
-			Timeout:             time.Duration(cfg.DuoSubs.TimeoutMinutes) * time.Minute,
-			HTTPURL:             cfg.DuoSubs.HTTPURL,
-			HTTPContainerPrefix: cfg.DuoSubs.HTTPContainerPrefix,
-			HTTPHostPrefix:      cfg.DuoSubs.HTTPHostPrefix,
-		}
-
-		duosubsExec, err := executor.NewDuoSubsExecutor(execCfg)
-		if err != nil {
-			return nil, fmt.Errorf("failed to initialize duosubs executor: %w", err)
-		}
-		return &MergerProcessor{
-			engine:          config.EngineDuoSubs,
-			duosubsExecutor: duosubsExec,
-		}, nil
-
-	case config.EngineLLM:
-		return &MergerProcessor{
-			engine:        config.EngineLLM,
-			llmEngine:     subtitlellm.NewEngine(),
-			llmConfig:     cfg.LLM,
-			styleConfig:   cfg.ASSStyle,
-			openccConfig:  cfg.OpenCC,
-			convertOpenCC: executor.ConvertOpenCC,
-			probe:         executor.FFProbe,
-			alignWords:    subtitlellm.AlignWordCuesWithProbe,
-		}, nil
-
-	default:
-		return nil, fmt.Errorf("unsupported subtitle merge engine %q", cfg.Engine)
-	}
+	return &MergerProcessor{
+		llmEngine:     subtitlellm.NewEngine(),
+		llmConfig:     cfg.LLM,
+		styleConfig:   cfg.ASSStyle,
+		openccConfig:  cfg.OpenCC,
+		convertOpenCC: executor.ConvertOpenCC,
+		probe:         executor.FFProbe,
+		alignWords:    subtitlellm.AlignWordCuesWithProbe,
+	}, nil
 }
 
 // Name returns the processor name.
@@ -104,35 +61,9 @@ func (p *MergerProcessor) ShouldRun(pctx *ProcessingContext) bool {
 	return pctx.MergedSubPath == "" && pctx.EnglishSubPath != "" && pctx.ChineseSubPath != ""
 }
 
-// Process merges English and Chinese subtitles with the selected engine.
+// Process merges English and Chinese subtitles with the LLM renderer.
 func (p *MergerProcessor) Process(ctx context.Context, pctx *ProcessingContext) error {
-	if p.engine == config.EngineLLM {
-		return p.processLLM(ctx, pctx)
-	}
-	return p.processDuoSubs(ctx, pctx)
-}
-
-// processDuoSubs keeps the legacy DuoSubs pipeline unchanged.
-func (p *MergerProcessor) processDuoSubs(ctx context.Context, pctx *ProcessingContext) error {
-	log := logger.Component("merger")
-	log.Info(ctx, "merge_started", "Merging English + Chinese subtitles", zap.String("engine", "duosubs"))
-
-	outputDir, err := createMergeDir(pctx.VideoPath)
-	if err != nil {
-		return err
-	}
-	pctx.TempMergeDir = outputDir
-
-	// Run DuoSubs - it will extract and return the path to the combined ASS file
-	mergedPath, err := executor.MergeDuoSubs(ctx, pctx.ChineseSubPath, pctx.EnglishSubPath, outputDir, *p.duosubsExecutor)
-	if err != nil {
-		return fmt.Errorf("duosubs merge failed: %w", err)
-	}
-
-	pctx.MergedSubPath = mergedPath
-
-	log.Info(ctx, "merge_completed", "Merge completed", zap.String("path", mergedPath))
-	return nil
+	return p.processLLM(ctx, pctx)
 }
 
 // processLLM loads the immutable source bundle, aligns it by ID, renders the
@@ -384,15 +315,6 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 // mergeDirPath returns the isolated temp directory path under the video's folder.
 func mergeDirPath(videoPath string) string {
 	return filepath.Join(filepath.Dir(videoPath), fmt.Sprintf(".fusionn-merge-%s", uuid.New().String()))
-}
-
-// createMergeDir creates the isolated temp directory used by DuoSubs.
-func createMergeDir(videoPath string) (string, error) {
-	outputDir := mergeDirPath(videoPath)
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create output directory: %w", err)
-	}
-	return outputDir, nil
 }
 
 // convertChineseFile converts a Traditional Chinese subtitle on a private copy

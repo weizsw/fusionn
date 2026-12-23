@@ -30,7 +30,7 @@ flowchart LR
     C --> D
 
     subgraph D [Merge pipeline - async worker]
-        D1[Merger<br/>LLM or DuoSubs] --> D2[Style] --> D3[Font embedding] --> D4[Output] --> D5[Notify] --> D6[Cleanup]
+        D1[Merger<br/>LLM] --> D2[Style] --> D3[Font embedding] --> D4[Output] --> D5[Notify] --> D6[Cleanup]
     end
 
     D5 -.-> E[Apprise]
@@ -44,7 +44,6 @@ The merge runs on a bounded worker queue, so a slow LLM request never blocks the
 | | |
 |---|---|
 | **Zero-text-hallucination LLM merge** | The model only returns subtitle ID mappings (`en_ids`, `zh_ids`, `layer`). Every line of text and every timestamp is copied from the source files by local deterministic code. |
-| **Legacy DuoSubs engine** | Keep the existing semantic aligner (local binary or HTTP service) by setting `subtitle.engine: duosubs`. |
 | **Automatic subtitle sourcing** | Extract embedded tracks, ask Bazarr to download a Chinese subtitle, or queue a translation job on Redis and merge on callback. |
 | **Traditional to Simplified conversion** | OpenCC `t2s` applied before merging, with the conversion recorded in the cache fingerprint. |
 | **ASS styling for TV playback** | 1920x1080 script canvas, Chinese above English, letterbox-aware placement and scale, with a documented geometry model. |
@@ -57,7 +56,7 @@ The merge runs on a bounded worker queue, so a slow LLM request never blocks the
 
 - Go 1.23 or later (local builds) or Docker
 - `ffmpeg` and `ffprobe` on `PATH` (included in the Docker image)
-- An OpenAI-compatible chat endpoint, for `engine: llm`
+- An OpenAI-compatible chat endpoint
 - Redis, only for the translation queue
 - Python 3, only to run the `word-align` service tests
 
@@ -71,7 +70,7 @@ The merge runs on a bounded worker queue, so a slow LLM request never blocks the
    cp config/config.example.yaml config/config.yaml
    ```
 
-2. Set `subtitle.enabled: true`, choose an engine, and point `subtitle.llm.base_url` at a reachable model endpoint. Inside a container, `localhost` is the container itself.
+2. Set `subtitle.enabled: true` and point `subtitle.llm.base_url` at a reachable model endpoint. Inside a container, `localhost` is the container itself.
 
 3. Point the media volume in `docker-compose.yml` at your library:
 
@@ -130,22 +129,6 @@ Configuration is loaded from `config/config.yaml`, or from `CONFIG_PATH`. See [c
 >
 > Restart fusionn after changing `server`, `redis`, `queue` or `subtitle.enabled`. These values control resources created at startup. In particular, changing `subtitle.enabled` does not enable or disable processing until a restart.
 
-### Choosing an engine
-
-```yaml
-subtitle:
-  enabled: true
-  engine: "llm" # native Go ID-mapping merge  |  "duosubs" legacy aligner
-```
-
-New configurations default to `llm`. An older config that still has a `duosubs` block and no `engine` keeps using DuoSubs. An explicit `engine` always wins and overrides the legacy inference.
-
-| | `llm` | `duosubs` |
-|---|---|---|
-| Alignment | Model returns ID mappings only | LaBSE embeddings + DTW |
-| Extra service | Optional word alignment | DuoSubs binary or HTTP service |
-| SDH filtering | Skipped, so one-sided dialogue survives | `cleanit` filtering enabled |
-
 ### LLM engine
 
 ```yaml
@@ -183,25 +166,9 @@ Use `http://127.0.0.1:3425/v1` when fusionn runs on the host. Linux containers n
 - **Split checks.** A cue is split only when a line does not fit. When the English shows in several parts, the Chinese follows at its own line breaks only after a second small LLM request confirms that each Chinese part translates the English part shown with it; otherwise the Chinese stays whole. A Chinese switch within 0.5 s of an English switch moves to it, and within 1 s only when the check confirms the same break; distances use the centisecond times the file shows. This also covers the break inside a long English cue: with word timing the Chinese switch moves to the word break; without it the English break, which is only estimated from text length, moves to the Chinese switch. A two-speaker Chinese cue over one English cue per speaker follows the same rule: after the check, each speaker line shows with its English cue, without the dash. Answers are stored as `split_checks` in `mapping.json`; a failed check keeps the Chinese whole.
 - **Chinese-only lines.** A Chinese line with no English partner keeps its own time. When it overlaps the paired subtitle next to it by 0.5 s or less, the overlap comes from the two tracks timing the same pause differently, so the paired subtitle is shortened to end or start at the Chinese line. If that would leave the paired subtitle under 1 second, the Chinese line is shortened instead. A longer overlap is speech at the same time, and both keep their times.
 
-### DuoSubs engine (legacy)
-
-```yaml
-subtitle:
-  engine: "duosubs"
-  duosubs:
-    mode: "http" # "local" runs the binary, "http" calls duosubs-service on the host
-    model: "sentence-transformers/LaBSE"
-    http_url: "http://host.docker.internal:8765"
-    http_container_prefix: "/data" # container path prefix
-    http_host_prefix: "/Users/you/media" # must match the Docker volume mount
-    timeout_minutes: 10
-```
-
-`local` needs a `duosubs` executable in the container; the fusionn image does not ship one. Use [duosubs-service](duosubs-service/README.md) for HTTP mode, which also enables Metal acceleration on macOS where Docker cannot reach the GPU.
-
 ### Subtitle style
 
-`subtitle.ass_style` is shared by both engines and drives the geometry of the output: a script canvas, a proportional bottom distance and a proportional glyph size, so the result looks the same regardless of encoded resolution.
+`subtitle.ass_style` is shared by the LLM renderer and the already-bilingual path and drives the geometry of the output: a script canvas, a proportional bottom distance and a proportional glyph size, so the result looks the same regardless of encoded resolution.
 
 ```yaml
 subtitle:
@@ -282,7 +249,7 @@ The queue key must match the one the translation service reads. Jobs use the fus
 
 The translation service polls Redis, translates, and posts back to `/api/v1/callback/translation` with `job_id`, `video_path`, `eng_subtitle_path` and `chs_subtitle_path`. fusionn then enqueues the merge.
 
-With `subtitle.engine: llm`, translation callbacks bypass LLM matching and pair cues by their order. The English source and Chinese translation must have equal cue counts and identical timestamps for each pair. If either check fails, the merge stops with an error.
+With a translation callback, fusionn bypasses LLM matching and pairs cues by their order. The English source and Chinese translation must have equal cue counts and identical timestamps for each pair. If either check fails, the merge stops with an error.
 
 ### Queue and notifications
 
@@ -371,10 +338,9 @@ Version information is injected with `-ldflags -X github.com/fusionn/internal/ve
 | `internal/service/subtitle` | Pipeline, processors, analyzer, style template |
 | `internal/subtitlellm` | Subtitle parsing, ID-mapping validation, timing and ASS rendering |
 | `internal/queue` | Redis translation queue and the in-process merge worker |
-| `internal/executor` | ffmpeg, OpenCC and cleanit wrappers |
-| `internal/client` | Bazarr and DuoSubs HTTP clients |
+| `internal/executor` | ffmpeg and OpenCC wrappers |
+| `internal/client` | Bazarr HTTP client |
 | `services/word-align` | CPU word-alignment HTTP service |
-| `duosubs-service` | Host-side DuoSubs HTTP service for macOS GPU use |
 
 ## Documentation
 

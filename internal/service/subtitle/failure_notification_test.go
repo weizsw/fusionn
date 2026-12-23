@@ -188,7 +188,7 @@ func TestNewServiceWiresFailureNotifications(t *testing.T) {
 	captureLogs(t)
 	url, sent := appriseRecorder(t)
 	service, err := NewService(&config.Config{
-		Subtitle: config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}},
+		Subtitle: config.SubtitleConfig{},
 		Apprise:  config.AppriseConfig{Enabled: true, BaseURL: url, Key: "key", Tag: "tag"},
 	}, nil, idleQueue(), nil)
 	if err != nil {

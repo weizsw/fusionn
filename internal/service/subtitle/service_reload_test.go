@@ -44,7 +44,6 @@ func TestReloadableServiceNewMergeJobUsesChangedConfig(t *testing.T) {
   port: 8080
 subtitle:
   enabled: true
-  engine: llm
   llm:
     base_url: %q
     model: %q
@@ -146,7 +145,7 @@ func testReloadableServiceRunningJob(t *testing.T, cacheEnabled bool) {
 	llm.CacheEnabled = cacheEnabled
 	llm.Model = "old-model"
 	oldCfg := &config.Config{Subtitle: config.SubtitleConfig{
-		Engine: config.EngineLLM, LLM: llm, ASSStyle: llmStyleConfig(),
+		LLM: llm, ASSStyle: llmStyleConfig(),
 	}}
 	oldCfg.Subtitle.ASSStyle.PrimaryFont = "Old Font"
 	var source atomic.Pointer[config.Config]
@@ -208,9 +207,9 @@ func testReloadableServiceRunningJob(t *testing.T, cacheEnabled bool) {
 	}
 }
 
-func TestReloadableServiceRebuildsBothPipelinesAndKeepsLastGoodConfig(t *testing.T) {
+func TestReloadableServiceRebuildsBothPipelines(t *testing.T) {
 	cfg := &config.Config{Subtitle: config.SubtitleConfig{
-		Engine: config.EngineDuoSubs, DuoSubs: config.DuoSubsConfig{Mode: "local"},
+		LLM: config.LLMConfig{Model: "initial"},
 	}}
 	service, err := newConfiguredService(cfg, nil, nil)
 	if err != nil {
@@ -222,7 +221,7 @@ func TestReloadableServiceRebuildsBothPipelinesAndKeepsLastGoodConfig(t *testing
 		t.Fatal("unchanged configuration rebuilt pipelines")
 	}
 	cfg = &config.Config{Subtitle: config.SubtitleConfig{
-		Engine: config.EngineLLM, LLM: config.LLMConfig{Model: "new-model"},
+		LLM: config.LLMConfig{Model: "new-model"},
 	}, Bazarr: config.BazarrConfig{Enabled: true, URL: "http://bazarr", LanguageCode: "zh"},
 		Apprise: config.AppriseConfig{Enabled: true, BaseURL: "http://apprise"}}
 	next := service.currentPipelines()
@@ -230,15 +229,12 @@ func TestReloadableServiceRebuildsBothPipelinesAndKeepsLastGoodConfig(t *testing
 		t.Fatal("reload did not replace both pipelines together")
 	}
 	names := processorNames(next.analyzePipeline)
-	if hasProcessorName(names, ProcessorNameSDHFilter) || !hasProcessorName(names, ProcessorNameBazarrSearch) {
+	if !hasProcessorName(names, ProcessorNameBazarrSearch) {
 		t.Fatalf("reloaded analyze pipeline = %v", names)
-	}
-	if hasProcessorName(processorNames(next.mergePipeline), ProcessorNameConversion) {
-		t.Fatal("reloaded LLM pipeline still has the DuoSubs conversion step")
 	}
 	analyzer := next.analyzePipeline.GetProcessors()[0].(*AnalyzerProcessor)
 	if !analyzer.analyzer.preserveNativeASS {
-		t.Fatal("reloaded analyzer did not adopt LLM extraction mode")
+		t.Fatal("reloaded analyzer did not keep native ASS extraction mode")
 	}
 	var notificationEnabled bool
 	for _, processor := range next.mergePipeline.GetProcessors() {
@@ -249,18 +245,9 @@ func TestReloadableServiceRebuildsBothPipelinesAndKeepsLastGoodConfig(t *testing
 	if !notificationEnabled {
 		t.Fatal("reload did not enable Apprise notifications")
 	}
-	cfg = &config.Config{Subtitle: config.SubtitleConfig{
-		Engine: config.EngineDuoSubs, DuoSubs: config.DuoSubsConfig{Mode: "http"},
-	}}
-	if got := service.currentPipelines(); got != next {
-		t.Fatal("failed rebuild discarded the last working pipelines")
-	}
-	if service.lastConfig != cfg {
-		t.Fatal("failed configuration will be retried for every job")
-	}
 	cfg = initial.config
 	if got := service.currentPipelines(); got == next || got.config != cfg {
-		t.Fatal("service did not recover after configuration was fixed")
+		t.Fatal("service did not recover after configuration was changed back")
 	}
 	if hasProcessorName(processorNames(service.GetAnalyzePipeline()), ProcessorNameBazarrSearch) {
 		t.Fatal("reload did not disable Bazarr search")

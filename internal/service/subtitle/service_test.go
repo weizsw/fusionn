@@ -93,7 +93,7 @@ func TestProcessMediaReportsEnqueueFailureOnce(t *testing.T) {
 	buf.Reset()
 
 	service, err := NewService(
-		&config.Config{Subtitle: config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}}},
+		&config.Config{Subtitle: config.SubtitleConfig{}},
 		nil,
 		q,
 		nil,
@@ -129,10 +129,10 @@ func TestProcessMediaReportsEnqueueFailureOnce(t *testing.T) {
 	}
 }
 
-func TestNewServiceAnalyzePipelineRunsBazarrSDHFilterAfterBazarrSearch(t *testing.T) {
+func TestNewServiceAnalyzePipelineOrder(t *testing.T) {
 	mergeQueue := queue.NewMergeQueue(queue.Config{})
 	service, err := NewService(
-		&config.Config{Subtitle: config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}}},
+		&config.Config{Subtitle: config.SubtitleConfig{}},
 		&recordingQueueClient{},
 		mergeQueue,
 		bazarr.NewClient("http://bazarr", "key", 1),
@@ -150,9 +150,7 @@ func TestNewServiceAnalyzePipelineRunsBazarrSDHFilterAfterBazarrSearch(t *testin
 	want := []string{
 		ProcessorNameAnalyzer,
 		ProcessorNameExtractor,
-		ProcessorNameSDHFilter,
 		ProcessorNameBazarrSearch,
-		ProcessorNameBazarrSDHFilter,
 		ProcessorNameTranslationQueue,
 	}
 	if len(names) != len(want) {
@@ -168,7 +166,7 @@ func TestNewServiceAnalyzePipelineRunsBazarrSDHFilterAfterBazarrSearch(t *testin
 func TestNewServiceAnalyzePipelineSkipsTranslationQueueWithoutRedisClient(t *testing.T) {
 	mergeQueue := queue.NewMergeQueue(queue.Config{})
 	service, err := NewService(
-		&config.Config{Subtitle: config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}}},
+		&config.Config{Subtitle: config.SubtitleConfig{}},
 		nil,
 		mergeQueue,
 		bazarr.NewClient("http://bazarr", "key", 1),
@@ -197,7 +195,7 @@ func (panickingProcessor) Process(context.Context, *ProcessingContext) error {
 func newStubService(t *testing.T, q *queue.MergeQueue, analyze Processor) *Service {
 	t.Helper()
 	service, err := NewService(
-		&config.Config{Subtitle: config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}}},
+		&config.Config{Subtitle: config.SubtitleConfig{}},
 		nil,
 		q,
 		nil,

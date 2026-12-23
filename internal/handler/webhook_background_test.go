@@ -47,7 +47,7 @@ func TestWebhookBackgroundJobKeepsRequestCorrelation(t *testing.T) {
 
 	mergeQueue := queue.NewMergeQueue(queue.Config{})
 	service, err := subtitle.NewService(
-		&config.Config{Subtitle: config.SubtitleConfig{DuoSubs: config.DuoSubsConfig{Mode: "local"}}},
+		&config.Config{Subtitle: config.SubtitleConfig{}},
 		nil,
 		mergeQueue,
 		nil,
