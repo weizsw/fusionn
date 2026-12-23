@@ -20,6 +20,8 @@ func TestSpeakerMarkLineRule(t *testing.T) {
 		{"- 5 minutes", true, "5 minutes", "dash, space, digit is a mark"},
 		{"　- xxx", true, "xxx", "leading U+3000 whitespace"},
 		{"  - xxx", true, "xxx", "leading ASCII whitespace"},
+		{"\u00a0- Hi", true, "Hi", "leading NBSP is Unicode whitespace"},
+		{"\u2003- Hi", true, "Hi", "leading em space is Unicode whitespace"},
 		{"-5", false, "-5", "digit directly attached"},
 		{"-50 is the change", false, "-50 is the change", "negative number"},
 		{"—5", false, "—5", "em dash digit"},
@@ -36,6 +38,25 @@ func TestSpeakerMarkLineRule(t *testing.T) {
 		}
 		if got := lineIsSpeaker(tc.line); got != tc.mark {
 			t.Errorf("lineIsSpeaker(%q) = %v, want %v: %s", tc.line, got, tc.mark, tc.reason)
+		}
+	}
+}
+
+func TestIsTimingDialogueBracketWrapped(t *testing.T) {
+	cases := []struct {
+		plain string
+		want  bool
+	}{
+		{"(London) (1944)", false},
+		{"(hello)\n(world)", false},
+		{"（伦敦）", false},
+		{"[♪ upbeat music ♪]", false},
+		{"How are you?", true},
+		{"(Laughs) Fine.", true},
+	}
+	for _, tc := range cases {
+		if got := isTimingDialogue(Cue{Plain: tc.plain}); got != tc.want {
+			t.Errorf("isTimingDialogue(%q) = %v, want %v", tc.plain, got, tc.want)
 		}
 	}
 }
@@ -105,11 +126,10 @@ func TestCueRole(t *testing.T) {
 			kind:  RoleOrdinary,
 		},
 		{
-			name:    "lyric single line",
-			plain:   "♪ Hold me closer ♪",
-			kind:    RoleLyric,
-			wrapped: false,
-			lyric:   []bool{true},
+			name:  "lyric single line",
+			plain: "♪ Hold me closer ♪",
+			kind:  RoleLyric,
+			lyric: []bool{true},
 		},
 		{
 			name:  "lyric with unmarked continuation line",

@@ -24,7 +24,7 @@ const speakerMarks = "-－–—"
 // It is the one line rule shared by the loader, render, recheck, split and
 // screen planning.
 func speakerMarkText(line string) (string, bool) {
-	line = strings.TrimLeft(line, " \t\u3000")
+	line = strings.TrimLeftFunc(line, unicode.IsSpace)
 	mark, size := utf8.DecodeRuneInString(line)
 	if line == "" || !strings.ContainsRune(speakerMarks, mark) {
 		return line, false
@@ -162,8 +162,9 @@ func cueLines(plain string) []string {
 	return lines
 }
 
-// textBracketWrapped reports whether the whole trimmed text is one bracketed
-// unit: matched full-width or half-width parentheses, or square brackets.
+// textBracketWrapped reports whether the whole trimmed text starts with an
+// opening bracket and ends with its matching closing bracket (the timing
+// rule's bracket check).
 func textBracketWrapped(text string) bool {
 	pairs := map[rune]rune{'（': '）', '(': ')', '[': ']', '【': '】'}
 	runes := []rune(text)
@@ -171,23 +172,5 @@ func textBracketWrapped(text string) bool {
 		return false
 	}
 	closeRune, ok := pairs[runes[0]]
-	if !ok || runes[len(runes)-1] != closeRune {
-		return false
-	}
-	depth := 0
-	for i, r := range runes {
-		switch r {
-		case '（', '(', '[', '【':
-			depth++
-		case '）', ')', ']', '】':
-			depth--
-			if depth < 0 {
-				return false
-			}
-			if depth == 0 && i != len(runes)-1 {
-				return false
-			}
-		}
-	}
-	return depth == 0
+	return ok && runes[len(runes)-1] == closeRune
 }
