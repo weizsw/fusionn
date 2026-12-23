@@ -352,11 +352,10 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	// Run semantic rechecks concurrently with split checks + screen plans:
 	// the two branches only read bundle/groups and produce disjoint outputs.
 	var (
-		semanticRechecks []SemanticRecheck
-		recheckAudit     *SemanticRecheckAudit
-		recheckRequests  int
-		recheckHits      int
-		postWG           sync.WaitGroup
+		semanticRechecks  []SemanticRecheck
+		recheckAudit      *SemanticRecheckAudit
+		recheckAccounting llmCallAccounting
+		postWG            sync.WaitGroup
 	)
 	postWG.Add(1)
 	go func() {
@@ -374,10 +373,10 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 		}()
 		// Semantic rechecks resolve ambiguous multi-speaker and lyric groups with
 		// model-provided line relations, keeping lyrics separate from spoken lines.
-		semanticRechecks, recheckAudit, recheckRequests, recheckHits = e.recheckAmbiguousGroups(ctx, bundle, groups, cfg, cacheDir)
+		semanticRechecks, recheckAudit, recheckAccounting = e.recheckAmbiguousGroupsAccounted(ctx, bundle, groups, cfg, cacheDir)
 	}()
 
-	splitChecks, splitAudit, splitRequests, splitHits := e.checkSplits(ctx, bundle, groups, cfg, cacheDir)
+	splitChecks, splitAudit, splitAccounting := e.checkSplitsAccounted(ctx, bundle, groups, cfg, cacheDir)
 
 	// Screen plans re-segment the groups the deterministic rules cannot show as
 	// one Chinese line and one English line. A failed request leaves those groups
@@ -391,10 +390,8 @@ func (e *Engine) Align(ctx context.Context, bundle Bundle, cfg config.LLMConfig)
 	audit.SplitChecks = splitAudit
 	audit.ScreenPlans = planAudit
 	audit.SemanticRechecks = recheckAudit
-	accounting.add(llmCallAccounting{
-		Requests:  splitRequests + recheckRequests,
-		CacheHits: splitHits + recheckHits,
-	})
+	accounting.add(splitAccounting)
+	accounting.add(recheckAccounting)
 
 	mapping := Mapping{
 		Version:           Version,
@@ -654,13 +651,14 @@ func cacheDirectory(cfg config.LLMConfig) string {
 
 func (e *Engine) fetchWindow(ctx context.Context, port chatPort, bundle Bundle, w window, cfg config.LLMConfig, cacheDir string) fetchedWindow {
 	question := llmQuestion[[]Group]{
-		source:      bundle.Fingerprint,
-		prompt:      prompt,
-		schemaName:  "subtitle_mapping",
-		schema:      schemaJSON,
-		view:        w.view(),
-		cachePrefix: fmt.Sprintf("%03d-", w.Index),
-		recordIndex: w.Index,
+		source:         bundle.Fingerprint,
+		prompt:         prompt,
+		schemaName:     "subtitle_mapping",
+		schema:         schemaJSON,
+		view:           w.view(),
+		cachePrefix:    fmt.Sprintf("%03d-", w.Index),
+		recordIndex:    w.Index,
+		cacheReadFatal: true,
 		validate: func(content json.RawMessage) ([]Group, error) {
 			_, _, err := validateResponse(content, w, MaxDistanceMS)
 			return nil, err
@@ -676,17 +674,6 @@ func (e *Engine) fetchWindow(ctx context.Context, port chatPort, bundle Bundle, 
 		corruption: call.Corruption,
 		retries:    call.Retries,
 	}
-}
-
-// buildPayload builds the OpenAI-compatible request and a canonical value used
-// for cache keys.
-func buildPayload(w window, cfg config.LLMConfig) (requestPayload, map[string]any, error) {
-	view := w.view()
-	userContent, err := json.Marshal(view)
-	if err != nil {
-		return requestPayload{}, nil, err
-	}
-	return chatPayload(cfg, prompt, string(userContent), "subtitle_mapping", schemaJSON)
 }
 
 // chatPayload builds one chat request and the canonical value used for its

@@ -97,11 +97,16 @@ func collectSplitChecks(bundle Bundle, groups []Group, cfg config.LLMConfig, kno
 // checkSplits asks the model the renderer's order questions. A failure is not
 // fatal: an unanswered question keeps the Chinese text whole.
 func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group, cfg config.LLMConfig, cacheDir string) ([]SplitCheck, *SplitCheckAudit, int, int) {
+	checks, audit, accounting := e.checkSplitsAccounted(ctx, bundle, groups, cfg, cacheDir)
+	return checks, audit, accounting.Requests, accounting.CacheHits
+}
+
+func (e *Engine) checkSplitsAccounted(ctx context.Context, bundle Bundle, groups []Group, cfg config.LLMConfig, cacheDir string) ([]SplitCheck, *SplitCheckAudit, llmCallAccounting) {
 	audit := &SplitCheckAudit{}
 	port := e.chatPortFor(cfg)
 	var known []SplitCheck
 	asked := map[string]bool{}
-	requests, hits := 0, 0
+	total := llmCallAccounting{}
 	for round := 0; round < maxSplitCheckRounds && ctx.Err() == nil; round++ {
 		pending, err := collectSplitChecks(bundle, groups, cfg, known)
 		if err != nil {
@@ -125,8 +130,7 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 		type batch struct {
 			items      []SplitCheck
 			answers    map[int]bool
-			sent       int
-			cached     bool
+			accounting llmCallAccounting
 			corruption *cacheCorruption
 			err        error
 		}
@@ -153,18 +157,14 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 				}()
 				call := e.requestSplitChecks(ctx, port, bundle, b.items, cfg, cacheDir)
 				b.answers = call.Value
-				b.sent = call.Accounting.Requests
-				b.cached = call.Accounting.CacheHits > 0
+				b.accounting = call.Accounting
 				b.corruption = call.Corruption
 				b.err = call.Err
 			}(b)
 		}
 		wg.Wait()
 		for _, b := range batches {
-			requests += b.sent
-			if b.cached {
-				hits++
-			}
+			total.add(b.accounting)
 			if b.corruption != nil {
 				audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 			}
@@ -185,7 +185,7 @@ func (e *Engine) checkSplits(ctx context.Context, bundle Bundle, groups []Group,
 	sort.Slice(known, func(i, j int) bool {
 		return splitCheckKey(known[i].ZH, known[i].EN) < splitCheckKey(known[j].ZH, known[j].EN)
 	})
-	return known, audit, requests, hits
+	return known, audit, total
 }
 
 // requestSplitChecks asks the model one batch of order questions, answering

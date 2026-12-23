@@ -333,6 +333,52 @@ func TestAskModelCacheWriteFailureTolerated(t *testing.T) {
 	}
 }
 
+// An unreadable post-window phase cache is treated as a miss (matching the
+// phase behavior before the shared module), while alignment keeps it fatal.
+func TestAskModelUnreadableCacheMissForPhase(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses file permissions")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chatCompletion(w, `{"items":[{"id":0,"same":true}]}`)
+	}))
+	defer server.Close()
+
+	cfg := testConfig(t, server.URL+"/v1")
+	cacheDir := t.TempDir()
+	port := httpChatPort{client: server.Client(), endpoint: server.URL + "/v1/chat/completions"}
+
+	if first := askModel(context.Background(), splitCheckQuestion(), cfg, cacheDir, port); first.Err != nil {
+		t.Fatal(first.Err)
+	}
+	entries, _ := os.ReadDir(cacheDir)
+	path := filepath.Join(cacheDir, entries[0].Name())
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) }) //nolint:errcheck
+
+	phase := askModel(context.Background(), splitCheckQuestion(), cfg, cacheDir, port)
+	if phase.Err != nil {
+		t.Fatalf("phase call failed on unreadable cache: %v", phase.Err)
+	}
+	if phase.Accounting.Requests != 1 || phase.Accounting.CacheHits != 0 || !phase.Value[0] {
+		t.Fatalf("phase call = %+v, want cache miss then fresh answer", phase)
+	}
+	// The fresh request clears the permission-bit removal itself; make the
+	// file unreadable again for the alignment-style call.
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	fatalQuestion := splitCheckQuestion()
+	fatalQuestion.cacheReadFatal = true
+	fatal := askModel(context.Background(), fatalQuestion, cfg, cacheDir, port)
+	if fatal.Err == nil || fatal.Kind != llmCallCacheIO {
+		t.Fatalf("align-style read error = %v kind %d, want fatal cache I/O", fatal.Err, fatal.Kind)
+	}
+}
+
 // cannedPort is an in-memory chatPort returning canned answers keyed by
 // schema name, with no HTTP server.
 type cannedPort struct {

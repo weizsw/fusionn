@@ -109,7 +109,10 @@ type llmQuestion[T any] struct {
 	cachePrefix string
 	recordIndex int
 	errorPrefix string
-	validate    func(json.RawMessage) (T, error)
+	// cacheReadFatal keeps alignment's hard error on an unreadable cache
+	// record; post-window phases have always treated such a record as a miss.
+	cacheReadFatal bool
+	validate       func(json.RawMessage) (T, error)
 }
 
 // chatRequest is one structured chat request handed to the transport port.
@@ -190,7 +193,7 @@ func askModel[T any](ctx context.Context, q llmQuestion[T], cfg config.LLMConfig
 					result.Kind = llmCallCacheIO
 					return result
 				}
-			} else {
+			} else if q.cacheReadFatal {
 				result.Err = fmt.Errorf("read alignment cache %q: %w", filepath.Base(path), readErr)
 				result.Kind = llmCallCacheIO
 				return result

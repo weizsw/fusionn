@@ -188,9 +188,13 @@ func TestBuildPayloadSendsMaxTokensOnlyWhenSet(t *testing.T) {
 		want      bool
 	}{{0, false}, {32000, true}} {
 		cfg.MaxTokens = tc.maxTokens
-		payload, value, err := buildPayload(window{}, cfg)
+		view, err := json.Marshal(window{}.view())
 		if err != nil {
-			t.Fatalf("buildPayload() error = %v", err)
+			t.Fatalf("marshal view: %v", err)
+		}
+		payload, value, err := chatPayload(cfg, prompt, string(view), "subtitle_mapping", schemaJSON)
+		if err != nil {
+			t.Fatalf("chatPayload() error = %v", err)
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {

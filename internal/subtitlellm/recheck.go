@@ -226,17 +226,22 @@ func findAdjacentCueContext(groups []Group, groupIndex int, en, zh map[int]Cue) 
 
 // recheckAmbiguousGroups runs the batched semantic recheck for ambiguous groups.
 func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, groups []Group, cfg config.LLMConfig, cacheDir string) ([]SemanticRecheck, *SemanticRecheckAudit, int, int) {
+	rechecks, audit, accounting := e.recheckAmbiguousGroupsAccounted(ctx, bundle, groups, cfg, cacheDir)
+	return rechecks, audit, accounting.Requests, accounting.CacheHits
+}
+
+func (e *Engine) recheckAmbiguousGroupsAccounted(ctx context.Context, bundle Bundle, groups []Group, cfg config.LLMConfig, cacheDir string) ([]SemanticRecheck, *SemanticRecheckAudit, llmCallAccounting) {
 	audit := &SemanticRecheckAudit{}
 	en, zh, err := cueIndex(bundle)
 	if err != nil {
 		audit.Failures = append(audit.Failures, err.Error())
-		return nil, audit, 0, 0
+		return nil, audit, llmCallAccounting{}
 	}
 
 	candidates := ambiguousRecheckCandidates(groups, en, zh)
 	audit.Candidates = len(candidates)
 	if len(candidates) == 0 {
-		return nil, audit, 0, 0
+		return nil, audit, llmCallAccounting{}
 	}
 
 	port := e.chatPortFor(cfg)
@@ -253,8 +258,7 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 		enInfosByKey map[string][]recheckLineInfo
 		zhInfosByKey map[string][]recheckLineInfo
 		rechecks     map[int]SemanticRecheck
-		sent         int
-		cached       bool
+		accounting   llmCallAccounting
 		corruption   *cacheCorruption
 		skipped      bool
 		err          error
@@ -336,8 +340,7 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 				},
 			}, cfg, cacheDir, port)
 			b.rechecks = call.Value
-			b.sent = call.Accounting.Requests
-			b.cached = call.Accounting.CacheHits > 0
+			b.accounting = call.Accounting
 			b.corruption = call.Corruption
 			b.err = call.Err
 		}(b)
@@ -345,16 +348,13 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 	wg.Wait()
 
 	results := make([]SemanticRecheck, 0, len(candidates))
-	requests, hits := 0, 0
+	total := llmCallAccounting{}
 	for _, b := range batches {
 		if b.skipped {
 			continue
 		}
 		audit.Requested += len(b.candidates)
-		requests += b.sent
-		if b.cached {
-			hits++
-		}
+		total.add(b.accounting)
 		if b.corruption != nil {
 			audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 		}
@@ -384,7 +384,7 @@ func (e *Engine) recheckAmbiguousGroups(ctx context.Context, bundle Bundle, grou
 		return len(results[i].ZHIDs) > 0 && len(results[j].ZHIDs) > 0 && results[i].ZHIDs[0] < results[j].ZHIDs[0]
 	})
 
-	return results, audit, requests, hits
+	return results, audit, total
 }
 
 func validateSemanticRecheckResponse(

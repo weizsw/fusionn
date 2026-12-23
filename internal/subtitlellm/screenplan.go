@@ -171,8 +171,7 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 	type batch struct {
 		groups     []int
 		plans      map[int][]ScreenText
-		sent       int
-		cached     bool
+		accounting llmCallAccounting
 		corruption *cacheCorruption
 		err        error
 	}
@@ -200,19 +199,16 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 			}()
 			call := e.requestScreenPlanBatch(ctx, port, bundle, groups, en, zh, b.groups, cfg, cacheDir)
 			b.plans = call.Value
-			b.sent = call.Accounting.Requests
-			b.cached = call.Accounting.CacheHits > 0
+			b.accounting = call.Accounting
 			b.corruption = call.Corruption
 			b.err = call.Err
 		}(b)
 	}
 	wg.Wait()
 	var plans []ScreenPlan
+	accounting := llmCallAccounting{}
 	for _, b := range batches {
-		audit.Requests += b.sent
-		if b.cached {
-			audit.CacheHits++
-		}
+		accounting.add(b.accounting)
 		if b.corruption != nil {
 			audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 		}
@@ -235,6 +231,8 @@ func (e *Engine) requestScreenPlans(ctx context.Context, bundle Bundle, groups [
 			})
 		}
 	}
+	audit.Requests = accounting.Requests
+	audit.CacheHits = accounting.CacheHits
 	sort.SliceStable(plans, func(i, j int) bool {
 		return planGroupKey(plans[i].ENIDs, plans[i].ZHIDs) < planGroupKey(plans[j].ENIDs, plans[j].ZHIDs)
 	})
@@ -290,8 +288,7 @@ func (e *Engine) retryScreenPlans(ctx context.Context, port chatPort, bundle Bun
 	type batch struct {
 		items      []*planRejection
 		plans      map[int][]ScreenText
-		sent       int
-		cached     bool
+		accounting llmCallAccounting
 		corruption *cacheCorruption
 		err        error
 	}
@@ -317,19 +314,16 @@ func (e *Engine) retryScreenPlans(ctx context.Context, port chatPort, bundle Bun
 			}()
 			call := e.requestScreenPlanRetry(ctx, port, bundle, groups, en, zh, b.items, cfg, cacheDir)
 			b.plans = call.Value
-			b.sent = call.Accounting.Requests
-			b.cached = call.Accounting.CacheHits > 0
+			b.accounting = call.Accounting
 			b.corruption = call.Corruption
 			b.err = call.Err
 		}(b)
 	}
 	wg.Wait()
 	recovered := make(map[string][]ScreenText, len(rejected))
+	accounting := llmCallAccounting{}
 	for _, b := range batches {
-		audit.Requests += b.sent
-		if b.cached {
-			audit.CacheHits++
-		}
+		accounting.add(b.accounting)
 		if b.corruption != nil {
 			audit.CacheCorrupted = append(audit.CacheCorrupted, phaseCorruption(b.corruption, resolveAPIKey(cfg)))
 		}
@@ -350,6 +344,8 @@ func (e *Engine) retryScreenPlans(ctx context.Context, port chatPort, bundle Bun
 			audit.Recovered++
 		}
 	}
+	audit.Requests += accounting.Requests
+	audit.CacheHits += accounting.CacheHits
 	kept := make([]ScreenPlan, len(plans))
 	for i, plan := range plans {
 		kept[i] = plan
