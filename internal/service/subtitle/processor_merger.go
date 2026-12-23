@@ -35,6 +35,9 @@ type MergerProcessor struct {
 	convertOpenCC openccConverter
 	probe         func(context.Context, string) (*executor.FFProbeOutput, error)
 	alignWords    func(ctx context.Context, videoPath string, cues []subtitlellm.Cue, cfg config.LLMConfig, probe *executor.FFProbeOutput) (subtitlellm.WordTimings, error)
+	// StripSDHCues hides one-sided SDH sound cues at render time when the
+	// English source track is SDH.
+	stripSDHCues bool
 }
 
 // NewConfiguredMergerProcessor creates the LLM merger processor.
@@ -47,6 +50,7 @@ func NewConfiguredMergerProcessor(cfg config.SubtitleConfig) (*MergerProcessor, 
 		convertOpenCC: executor.ConvertOpenCC,
 		probe:         executor.FFProbe,
 		alignWords:    subtitlellm.AlignWordCuesWithProbe,
+		stripSDHCues:  cfg.StripSDHCues,
 	}, nil
 }
 
@@ -173,13 +177,15 @@ func (p *MergerProcessor) processLLM(ctx context.Context, pctx *ProcessingContex
 // single subtitlellm entry point and returns the rendered ASS.
 func (p *MergerProcessor) planEpisode(ctx context.Context, pctx *ProcessingContext, bundle subtitlellm.Bundle, outputDir string) ([]byte, error) {
 	rendered, _, err := subtitlellm.PlanEpisode(ctx, subtitlellm.EpisodeRequest{
-		Bundle:     bundle,
-		Config:     p.llmConfig,
-		Style:      p.styleConfig,
-		VideoPath:  pctx.VideoPath,
-		Translated: pctx.ChineseSubSource == ChineseSourceTranslated,
-		Engine:     p.llmEngine,
-		WordTiming: mergerWordTiming{processor: p},
+		Bundle:       bundle,
+		Config:       p.llmConfig,
+		Style:        p.styleConfig,
+		VideoPath:    pctx.VideoPath,
+		Translated:   pctx.ChineseSubSource == ChineseSourceTranslated,
+		SourceSDH:    pctx.IsSDH,
+		StripSDHCues: &p.stripSDHCues,
+		Engine:       p.llmEngine,
+		WordTiming:   mergerWordTiming{processor: p},
 		Probe: func(ctx context.Context) (*executor.FFProbeOutput, error) {
 			return p.probeVideo(ctx, pctx)
 		},

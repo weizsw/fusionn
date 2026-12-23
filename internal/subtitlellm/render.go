@@ -74,34 +74,27 @@ func Render(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style confi
 // RenderWithWordTimings uses optional audio-derived English word times for
 // long cues. Missing or invalid times use proportional slices of source text.
 func RenderWithWordTimings(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings) ([]byte, error) {
-	data, _, _, err := renderPlanWithAudits(bundle, mapping, llmcfg, style, width, height, words)
+	data, _, _, _, err := renderPlanWithAudits(bundle, mapping, llmcfg, style, width, height, words, false)
 	return data, err
 }
 
-// renderWithScreenPlans renders like RenderWithWordTimings and also returns
-// the screen-plan statistics, which only the renderer can count because it
-// validates each plan. A nil result means the mapping carried no plans.
-func renderWithScreenPlans(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings) ([]byte, *ScreenPlanAudit, error) {
-	data, _, plans, err := renderPlanWithAudits(bundle, mapping, llmcfg, style, width, height, words)
-	return data, plans, err
-}
-
 func renderWithAudits(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings) ([]byte, []renderedEvent, error) {
-	data, events, _, err := renderPlanWithAudits(bundle, mapping, llmcfg, style, width, height, words)
+	data, events, _, _, err := renderPlanWithAudits(bundle, mapping, llmcfg, style, width, height, words, false)
 	return data, events, err
 }
 
-func renderPlanWithAudits(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings) ([]byte, []renderedEvent, *ScreenPlanAudit, error) {
+func renderPlanWithAudits(bundle Bundle, mapping Mapping, llmcfg config.LLMConfig, style config.ASSStyleConfig, width, height int, words WordTimings, stripSDH bool) ([]byte, []renderedEvent, *ScreenPlanAudit, *HiddenSDHCueAudit, error) {
 	if err := validateRenderInputs(bundle, mapping, llmcfg, style); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	en, zh, err := cueIndex(bundle)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	checks := newSplitChecks(mapping.SplitChecks, false)
 	blocks := splitLongBlocks(buildBlocks(mapping, en, zh, llmcfg, words, checks), en, zh, llmcfg, words, checks)
+	blocks, hiddenAudit := hideSDHCues(blocks, en, zh, stripSDH)
 	effective := adaptedRenderStyle(renderBaseStyle(style), width, height)
 	geometry := renderGeometry{
 		zhFontSize:   float64(effective.PrimarySize),
@@ -141,8 +134,8 @@ func renderPlanWithAudits(bundle Bundle, mapping Mapping, llmcfg config.LLMConfi
 		}
 		return a.group < b.group
 	})
-	if err := verifySourceCoverage(blocks, en, zh); err != nil {
-		return nil, nil, nil, err
+	if err := verifySourceCoverage(blocks, en, zh, hiddenAudit); err != nil {
+		return nil, nil, nil, nil, err
 	}
 	var out assWriter
 	out.writeHeader(effective)
@@ -150,9 +143,9 @@ func renderPlanWithAudits(bundle Bundle, mapping Mapping, llmcfg config.LLMConfi
 		return out.writeDialogue(start, end, styleName, text, align, x, y, wrap, hasPos)
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return []byte(out.String()), audits, planAudit, nil
+	return []byte(out.String()), audits, planAudit, hiddenAudit, nil
 }
 
 // renderBaseStyle returns the style used to render events. The renderer always
@@ -519,7 +512,74 @@ func yieldToChineseSingles(blocks []block, mapping Mapping, zh map[int]Cue) {
 	}
 }
 
-func verifySourceCoverage(blocks []block, en, zh map[int]Cue) error {
+// hideSDHCues removes one-sided English cues that are wholly bracket-wrapped
+// sound cues (not lyrics or mixed lyric/dialogue) when the English source is
+// an SDH track. Every hidden cue is recorded so coverage still verifies and
+// the audit shows the hidden IDs.
+func hideSDHCues(blocks []block, en, zh map[int]Cue, strip bool) ([]block, *HiddenSDHCueAudit) {
+	if !strip {
+		return blocks, nil
+	}
+	var ids []int
+	for _, b := range blocks {
+		if len(b.enIDs) == 0 || len(b.zhIDs) > 0 {
+			continue
+		}
+		for _, id := range b.enIDs {
+			cue, ok := en[id]
+			if !ok {
+				continue
+			}
+			if !oneSidedSoundCue(cue, zh) {
+				continue
+			}
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return blocks, nil
+	}
+	hidden := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		hidden[id] = true
+	}
+	var kept []block
+	for _, b := range blocks {
+		if len(b.enIDs) > 0 && len(b.zhIDs) == 0 && allHidden(b.enIDs, hidden) {
+			continue
+		}
+		kept = append(kept, b)
+	}
+	sort.Ints(ids)
+	return kept, &HiddenSDHCueAudit{Count: len(ids), IDs: ids}
+}
+
+// oneSidedSoundCue reports whether cue is an SDH sound cue with no Chinese
+// partner: whole bracket-wrapped text that is not lyric or mixed lyric, and
+// no Chinese cue overlapping its time window.
+func oneSidedSoundCue(cue Cue, zh map[int]Cue) bool {
+	role := cueRoleOf(cue)
+	if !role.Wrapped || role.Kind == RoleLyric || role.Kind == RoleMixedLyric {
+		return false
+	}
+	for _, z := range zh {
+		if max(cue.Start, z.Start) < min(cue.End, z.End) {
+			return false
+		}
+	}
+	return true
+}
+
+func allHidden(ids []int, hidden map[int]bool) bool {
+	for _, id := range ids {
+		if !hidden[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func verifySourceCoverage(blocks []block, en, zh map[int]Cue, hidden *HiddenSDHCueAudit) error {
 	enSeen := make(map[int]bool, len(en))
 	zhSeen := make(map[int]bool, len(zh))
 	for _, b := range blocks {
@@ -534,6 +594,14 @@ func verifySourceCoverage(blocks []block, en, zh map[int]Cue) error {
 				return fmt.Errorf("renderer references unknown zh cue %d", id)
 			}
 			zhSeen[id] = true
+		}
+	}
+	if hidden != nil {
+		for _, id := range hidden.IDs {
+			if _, ok := en[id]; !ok {
+				return fmt.Errorf("renderer hid unknown en cue %d", id)
+			}
+			enSeen[id] = true
 		}
 	}
 	for id := range en {

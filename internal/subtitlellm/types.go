@@ -342,8 +342,16 @@ type Audit struct {
 	SplitChecks       *SplitCheckAudit      `json:"split_checks,omitempty"`
 	ScreenPlans       *ScreenPlanAudit      `json:"screen_plans,omitempty"`
 	SemanticRechecks  *SemanticRecheckAudit `json:"semantic_rechecks,omitempty"`
+	HiddenSDHCues     *HiddenSDHCueAudit    `json:"hidden_sdh_cues,omitempty"`
 	Coverage          Coverage              `json:"coverage"`
 	Provenance        *Provenance           `json:"provenance,omitempty"`
+}
+
+// HiddenSDHCueAudit records the one-sided SDH sound cues hidden by the
+// renderer. Count and IDs are deterministic for the rendered episode.
+type HiddenSDHCueAudit struct {
+	Count int   `json:"count"`
+	IDs   []int `json:"ids"`
 }
 
 // intsOrEmpty returns a non-nil slice so JSON output uses [] rather than null.

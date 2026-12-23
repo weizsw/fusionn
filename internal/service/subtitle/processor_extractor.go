@@ -37,6 +37,7 @@ func (p *ExtractorProcessor) Process(ctx context.Context, pctx *ProcessingContex
 	// Update context with extracted paths
 	if pctx.Analysis.EnglishTrack != nil {
 		pctx.EnglishSubPath = pctx.Analysis.EnglishTrack.ExtractedPath
+		pctx.IsSDH = pctx.Analysis.EnglishTrack.IsSDH
 	}
 	if pctx.Analysis.ChineseTrack != nil {
 		pctx.ChineseSubPath = pctx.Analysis.ChineseTrack.ExtractedPath

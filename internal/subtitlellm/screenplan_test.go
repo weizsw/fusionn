@@ -16,7 +16,7 @@ import (
 // emitted events and the screen-plan audit.
 func renderPlanEvents(t *testing.T, bundle Bundle, mapping Mapping, cfg config.LLMConfig) ([]renderedEvent, *ScreenPlanAudit) {
 	t.Helper()
-	_, events, audit, err := renderPlanWithAudits(bundle, mapping, cfg, fixtureStyle(), 1920, 1080, nil)
+	_, events, audit, _, err := renderPlanWithAudits(bundle, mapping, cfg, fixtureStyle(), 1920, 1080, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

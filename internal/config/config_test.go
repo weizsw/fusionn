@@ -1282,6 +1282,96 @@ subtitle:
 	}
 }
 
+func TestStripSDHCuesConfig(t *testing.T) {
+	base := `
+server:
+  port: 8080
+subtitle:
+  enabled: true
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
+`
+	cfg, err := Load(writeConfig(t, base))
+	if err != nil {
+		t.Fatalf("Load() default error = %v", err)
+	}
+	if !cfg.Subtitle.StripSDHCues {
+		t.Error("strip_sdh_cues = false, want true by default")
+	}
+
+	cfg, err = Load(writeConfig(t, base+"  strip_sdh_cues: false\n"))
+	if err != nil {
+		t.Fatalf("Load() explicit false error = %v", err)
+	}
+	if cfg.Subtitle.StripSDHCues {
+		t.Error("strip_sdh_cues = true, want explicit false preserved")
+	}
+
+	t.Setenv("FUSIONN_SUBTITLE_STRIP_SDH_CUES", "false")
+	cfg, err = Load(writeConfig(t, base))
+	if err != nil {
+		t.Fatalf("Load() env override error = %v", err)
+	}
+	if cfg.Subtitle.StripSDHCues {
+		t.Error("strip_sdh_cues = true, want environment false preserved")
+	}
+}
+
+func TestStripSDHCuesReload(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping hot-reload test in short mode")
+	}
+	logger.Init(true)
+	defer logger.Sync()
+
+	configPath := writeConfig(t, `
+server:
+  port: 8080
+subtitle:
+  enabled: true
+  strip_sdh_cues: true
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
+`)
+	mgr, err := NewManager(configPath)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	defer mgr.Stop()
+	if !mgr.Get().Subtitle.StripSDHCues {
+		t.Fatal("initial strip_sdh_cues = false, want true")
+	}
+	changed := make(chan *Config, 1)
+	mgr.OnChange(func(_, updated *Config) { changed <- updated })
+
+	time.Sleep(100 * time.Millisecond)
+	if err := os.WriteFile(configPath, []byte(`
+server:
+  port: 8080
+subtitle:
+  enabled: true
+  strip_sdh_cues: false
+  llm:
+    base_url: "http://127.0.0.1:3425/v1"
+    model: "group/flash-models"
+    cache_enabled: false
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case cfg := <-changed:
+		if cfg.Subtitle.StripSDHCues {
+			t.Fatal("reloaded strip_sdh_cues = true, want false")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("config change was not detected within timeout")
+	}
+}
+
 func TestExampleConfigLoads(t *testing.T) {
 	if _, err := Load("../../config/config.example.yaml"); err != nil {
 		t.Fatalf("config.example.yaml does not load: %v", err)

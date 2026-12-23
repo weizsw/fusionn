@@ -64,6 +64,7 @@ type ProcessingContext struct {
 	NeedsTranslation  bool   // Chinese subtitle missing, needs translation
 	ChineseSubSource  string // Where the Chinese subtitle came from: "extracted", "bazarr", "translated"
 	ConversionApplied bool   // OpenCC conversion actually replaced the Chinese text
+	IsSDH             bool   // English source track is an SDH track
 
 }
 

@@ -155,7 +155,7 @@ func renderTerminalListSlice(
 	styleCfg config.ASSStyleConfig,
 ) []terminalListExpectedEvent {
 	t.Helper()
-	rendered, events, _, err := renderPlanWithAudits(bundle, mapping, llmCfg, styleCfg, 3840, 1632, words)
+	rendered, events, _, _, err := renderPlanWithAudits(bundle, mapping, llmCfg, styleCfg, 3840, 1632, words, false)
 	if err != nil {
 		t.Fatalf("%s renderPlanWithAudits failed: %v", ep, err)
 	}

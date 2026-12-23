@@ -275,6 +275,7 @@ func newMergeJob(pctx *ProcessingContext, requestID, parentJobID string) *queue.
 		MediaType:        pctx.MediaType,
 		ChineseSubSource: pctx.ChineseSubSource,
 		NeedsConversion:  pctx.NeedsConversion,
+		IsSDH:            pctx.IsSDH,
 	}
 	probe := pctx.ProbeOutput
 	if probe == nil && pctx.Analysis != nil {
@@ -307,6 +308,7 @@ func newMergeProcessingContext(job *queue.MergeJob) *ProcessingContext {
 		MediaType:        job.MediaType,
 		ChineseSubSource: job.ChineseSubSource,
 		NeedsConversion:  job.NeedsConversion,
+		IsSDH:            job.IsSDH,
 	}
 	if job.HasProbe {
 		streams := make([]executor.StreamInfo, 0, 2)

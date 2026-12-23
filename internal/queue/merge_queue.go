@@ -23,6 +23,7 @@ type MergeJob struct {
 	MediaType          string
 	ChineseSubSource   string
 	NeedsConversion    bool // Traditional Chinese track, converted by the merge stage
+	IsSDH              bool // English source track is an SDH track
 	HasProbe           bool
 	VideoWidth         int
 	VideoHeight        int

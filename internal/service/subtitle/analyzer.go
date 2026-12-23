@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"go.uber.org/zap"
 
@@ -374,11 +375,19 @@ func isForcedByTitle(title string) bool {
 	return false
 }
 
-var sdhTitleKeywords = []string{"sdh", "hearing impaired", "cc"}
-
 func isSDHByTitle(title string) bool {
-	for _, kw := range sdhTitleKeywords {
-		if strings.Contains(title, kw) {
+	lower := strings.ToLower(title)
+	if strings.Contains(lower, "sdh") {
+		return true
+	}
+	fields := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for i, word := range fields {
+		if word == "cc" {
+			return true
+		}
+		if word == "hearing" && i+1 < len(fields) && fields[i+1] == "impaired" {
 			return true
 		}
 	}

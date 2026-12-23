@@ -54,6 +54,7 @@ type SubtitleConfig struct {
 	OpenCC              OpenCCConfig        `mapstructure:"opencc"`
 	ASSStyle            ASSStyleConfig      `mapstructure:"ass_style"`
 	FontEmbedding       FontEmbeddingConfig `mapstructure:"font_embedding"`
+	StripSDHCues        bool                `mapstructure:"strip_sdh_cues"`
 }
 
 // LLMConfig holds native Go LLM subtitle merge settings.
@@ -299,6 +300,8 @@ func (c *Config) Validate() error {
 		if err := c.Subtitle.LLM.validate(); err != nil {
 			return err
 		}
+
+		// Stripping SDH cues is a boolean switch; no value is invalid.
 
 		if c.Subtitle.ASSStyle.Enabled {
 			if err := c.Subtitle.ASSStyle.validate(); err != nil {
@@ -579,6 +582,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("subtitle.llm.span_ms", 5500)
 	v.SetDefault("subtitle.llm.fill_gap_ms", 500)
 	v.SetDefault("subtitle.llm.word_align_url", "")
+	v.SetDefault("subtitle.strip_sdh_cues", true)
 
 	v.SetDefault("subtitle.ass_style.enabled", true)
 	v.SetDefault("subtitle.ass_style.play_res_x", 1920)

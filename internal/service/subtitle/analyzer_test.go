@@ -356,6 +356,28 @@ func TestHelpers_IsTextSubtitleCodec(t *testing.T) {
 	}
 }
 
+func TestIsSDHByTitle(t *testing.T) {
+	cases := []struct {
+		title string
+		want  bool
+	}{
+		{"English (CC)", true},
+		{"English CC", true},
+		{"SDH", true},
+		{"English [SDH]", true},
+		{"Hearing Impaired", true},
+		{"Accessible", false},
+		{"Occasional", false},
+		{"English", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isSDHByTitle(tc.title); got != tc.want {
+			t.Errorf("isSDHByTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+}
+
 func TestHelpers_TitleKeywords(t *testing.T) {
 	if !isForcedByTitle("forced") {
 		t.Error("expected 'forced' to match forced title")

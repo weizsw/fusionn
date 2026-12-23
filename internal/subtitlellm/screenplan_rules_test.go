@@ -487,7 +487,7 @@ func TestApplyScreenPlansRejectsOnePlanAndKeepsThatGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifySourceCoverage(eventsToBlocks(events), en, zh); err != nil {
+	if err := verifySourceCoverage(eventsToBlocks(events), en, zh, nil); err != nil {
 		t.Fatalf("a rejected plan lost a source cue: %v", err)
 	}
 }

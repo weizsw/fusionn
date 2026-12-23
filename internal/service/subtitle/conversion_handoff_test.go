@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -113,6 +114,7 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 		ChineseSubPath:   "/tmp/chs.srt",
 		ChineseSubSource: ChineseSourceExtracted,
 		NeedsConversion:  true,
+		IsSDH:            true,
 		Analysis: &AnalysisResult{
 			ProbeOutput: &executor.FFProbeOutput{
 				Streams: []executor.StreamInfo{
@@ -144,7 +146,8 @@ func TestMergeJobHandoffMapsEveryField(t *testing.T) {
 	if back.JobID != pctx.JobID || back.VideoPath != pctx.VideoPath ||
 		back.EnglishSubPath != pctx.EnglishSubPath || back.ChineseSubPath != pctx.ChineseSubPath ||
 		back.MediaTitle != pctx.MediaTitle || back.MediaType != pctx.MediaType ||
-		back.ChineseSubSource != pctx.ChineseSubSource || back.NeedsConversion != pctx.NeedsConversion {
+		back.ChineseSubSource != pctx.ChineseSubSource || back.NeedsConversion != pctx.NeedsConversion ||
+		back.IsSDH != pctx.IsSDH {
 		t.Errorf("merge-stage context does not round-trip the analyze context:\n got %+v\nwant %+v", back, pctx)
 	}
 	if back.ProbeOutput == nil {
@@ -189,8 +192,62 @@ func TestProcessWithSubtitlesJobValuesUnchanged(t *testing.T) {
 	if job.NeedsConversion {
 		t.Error("callback job must not request conversion")
 	}
+	if job.IsSDH {
+		t.Error("callback job must not assume an SDH source track")
+	}
 	if job.HasProbe || job.HasAudioStream || job.VideoWidth != 0 || job.VideoHeight != 0 {
 		t.Errorf("callback job should carry no probe info: %+v", job)
+	}
+}
+
+// A merge job carries the English track's SDH flag from analyze through the
+// queue and merge-stage context; a callback job has no analyze context and
+// defaults to false.
+func TestMergeJobCarriesSDHFlag(t *testing.T) {
+	originalExtract := extractSubtitleFunc
+	extractSubtitleFunc = func(_ context.Context, _ string, _ int, outputPath string) error {
+		return os.WriteFile(outputPath, []byte("1\n00:00:01,000 --> 00:00:03,000\nHello\n\n"), 0644)
+	}
+	t.Cleanup(func() { extractSubtitleFunc = originalExtract })
+
+	binDir := t.TempDir()
+	script := "#!/bin/sh\ncat <<'EOF'\n" + `{"streams":[` +
+		`{"index":2,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"eng","title":"English SDH"},"disposition":{"hearing_impaired":1}},` +
+		`{"index":3,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"chi","title":"简体"},"disposition":{}}` +
+		"]}\nEOF\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ffprobe"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	videoDir := t.TempDir()
+	videoPath := filepath.Join(videoDir, "Show.S01E01.mkv")
+	if err := os.WriteFile(videoPath, []byte("video"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	q, jobs := captureMergeJobs(t)
+	service := newStubService(t, q, NewAnalyzerProcessor(NewAnalyzer([]string{"eng"}, []string{"chi"}, []string{"简体"}, []string{"繁體"})))
+	analyzer := NewAnalyzer([]string{"eng"}, []string{"chi"}, []string{"简体"}, []string{"繁體"})
+	service.pipelines.analyzePipeline.AddProcessor(NewExtractorProcessor(analyzer))
+
+	if err := service.ProcessMedia(context.Background(), MediaParams{Path: videoPath, Title: "Show", MediaType: MediaTypeEpisode}); err != nil {
+		t.Fatalf("ProcessMedia: %v", err)
+	}
+	job := nextMergeJob(t, jobs)
+	if !job.IsSDH {
+		t.Fatal("merge job lost the SDH flag")
+	}
+	if back := newMergeProcessingContext(job); !back.IsSDH {
+		t.Fatal("merge-stage context lost the SDH flag")
+	}
+
+	if err := service.ProcessWithSubtitles(context.Background(), "/media/v.mkv", "/subs/eng.srt", "/subs/chs.srt", "translation-job"); err != nil {
+		t.Fatalf("ProcessWithSubtitles: %v", err)
+	}
+	callback := nextMergeJob(t, jobs)
+	if callback.IsSDH {
+		t.Fatal("callback merge job should default IsSDH to false")
 	}
 }
 
