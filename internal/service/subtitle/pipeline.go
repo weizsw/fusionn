@@ -27,7 +27,6 @@ const (
 	ProcessorNameCleanup          = "cleanup"
 	ProcessorNameTranslationQueue = "translation_queue"
 	ProcessorNameBazarrSearch     = "bazarr_search"
-	ProcessorNameDualLanguage     = "dual_language"
 )
 
 // ProcessingContext holds the state throughout the subtitle processing pipeline.

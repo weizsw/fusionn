@@ -15,14 +15,7 @@ func init() {
 	logger.Init(true)
 }
 
-func TestDualLanguageProcessor_Name(t *testing.T) {
-	p := NewDualLanguageProcessor(config.OpenCCConfig{}, config.ASSStyleConfig{})
-	if got := p.Name(); got != "dual_language" {
-		t.Errorf("Name() = %v, want dual_language", got)
-	}
-}
-
-func TestDualLanguageProcessor_ShouldRun(t *testing.T) {
+func TestIsAlreadyBilingualCandidate(t *testing.T) {
 	tests := []struct {
 		name string
 		pctx *ProcessingContext
@@ -60,21 +53,11 @@ func TestDualLanguageProcessor_ShouldRun(t *testing.T) {
 			},
 			want: false,
 		},
-		{
-			name: "bazarr but merged already set",
-			pctx: &ProcessingContext{
-				ChineseSubSource: ChineseSourceBazarr,
-				ChineseSubPath:   "/path/to/sub.srt",
-				MergedSubPath:    "/path/to/merged.ass",
-			},
-			want: false,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := NewDualLanguageProcessor(config.OpenCCConfig{}, config.ASSStyleConfig{})
-			if got := p.ShouldRun(tt.pctx); got != tt.want {
-				t.Errorf("ShouldRun() = %v, want %v", got, tt.want)
+			if got := isAlreadyBilingualCandidate(tt.pctx); got != tt.want {
+				t.Errorf("isAlreadyBilingualCandidate() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -101,13 +84,12 @@ func TestDualLanguageProcessor_Process_DualSRT(t *testing.T) {
 	}
 
 	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false}, config.ASSStyleConfig{})
-	err := p.Process(context.Background(), pctx)
+	handled, err := p.process(context.Background(), pctx)
 	if err != nil {
-		t.Fatalf("Process() error = %v", err)
+		t.Fatalf("process() error = %v", err)
 	}
-
-	if pctx.MergedSubPath == "" {
-		t.Fatal("Process() did not set MergedSubPath")
+	if !handled || pctx.MergedSubPath == "" {
+		t.Fatal("process() did not handle the already-bilingual subtitle")
 	}
 
 	content, err := os.ReadFile(pctx.MergedSubPath)
@@ -154,13 +136,12 @@ func TestDualLanguageProcessor_Process_NotDual(t *testing.T) {
 	}
 
 	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false}, config.ASSStyleConfig{})
-	err := p.Process(context.Background(), pctx)
+	handled, err := p.process(context.Background(), pctx)
 	if err != nil {
-		t.Fatalf("Process() error = %v", err)
+		t.Fatalf("process() error = %v", err)
 	}
-
-	if pctx.MergedSubPath != "" {
-		t.Errorf("Process() should not set MergedSubPath for non-dual subtitle, got %q", pctx.MergedSubPath)
+	if handled || pctx.MergedSubPath != "" {
+		t.Errorf("process() should not handle a non-dual subtitle, handled=%v path=%q", handled, pctx.MergedSubPath)
 	}
 }
 
@@ -197,13 +178,12 @@ Dialogue: 0,0:00:04.00,0:00:06.00,ENG,,0,0,0,,Goodbye
 	}
 
 	p := NewDualLanguageProcessor(config.OpenCCConfig{Enabled: false}, config.ASSStyleConfig{})
-	err := p.Process(context.Background(), pctx)
+	handled, err := p.process(context.Background(), pctx)
 	if err != nil {
-		t.Fatalf("Process() error = %v", err)
+		t.Fatalf("process() error = %v", err)
 	}
-
-	if pctx.MergedSubPath == "" {
-		t.Fatal("Process() did not set MergedSubPath for dual-language ASS")
+	if !handled || pctx.MergedSubPath == "" {
+		t.Fatal("process() did not handle the already-bilingual ASS")
 	}
 
 	content, err := os.ReadFile(pctx.MergedSubPath)

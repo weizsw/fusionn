@@ -51,16 +51,62 @@ func NewConfiguredMergerProcessor(cfg config.SubtitleConfig) (*MergerProcessor, 
 	}, nil
 }
 
+// MergeStageProcessor is the single merge-stage step. It routes each job once:
+// an already-bilingual source is converted and styled; every other source goes
+// to the LLM merger. Later steps (font embedding, output, notification, cleanup)
+// run on the resulting MergedSubPath.
+type MergeStageProcessor struct {
+	dual   *DualLanguageProcessor
+	merger Processor
+}
+
+// NewMergeStageProcessor creates the merge-stage branch processor.
+func NewMergeStageProcessor(cfg config.SubtitleConfig) (*MergeStageProcessor, error) {
+	merger, err := NewConfiguredMergerProcessor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &MergeStageProcessor{
+		dual:   NewDualLanguageProcessor(cfg.OpenCC, cfg.ASSStyle),
+		merger: merger,
+	}, nil
+}
+
+// Name returns the pipeline step name.
+func (p *MergeStageProcessor) Name() string {
+	return ProcessorNameMerger
+}
+
+// ShouldRun runs when there is a Chinese track to inspect or both merge inputs.
+func (p *MergeStageProcessor) ShouldRun(pctx *ProcessingContext) bool {
+	return pctx.ChineseSubPath != "" && (pctx.EnglishSubPath != "" || isAlreadyBilingualCandidate(pctx))
+}
+
+// Process chooses exactly one merge path for this job.
+func (p *MergeStageProcessor) Process(ctx context.Context, pctx *ProcessingContext) error {
+	if isAlreadyBilingualCandidate(pctx) {
+		handled, err := p.dual.process(ctx, pctx)
+		if err != nil {
+			return err
+		}
+		if handled {
+			return nil
+		}
+	}
+	if pctx.EnglishSubPath == "" || pctx.ChineseSubPath == "" {
+		return nil
+	}
+	return p.merger.Process(ctx, pctx)
+}
+
 // Name returns the processor name.
 func (p *MergerProcessor) Name() string {
 	return ProcessorNameMerger
 }
 
-// ShouldRun determines if merging should run.
+// ShouldRun determines if LLM merging has the two source tracks it needs.
 func (p *MergerProcessor) ShouldRun(pctx *ProcessingContext) bool {
-	// The dual-language step leaves MergedSubPath set when the source was
-	// already bilingual; there is nothing to merge then.
-	return pctx.MergedSubPath == "" && pctx.EnglishSubPath != "" && pctx.ChineseSubPath != ""
+	return pctx.EnglishSubPath != "" && pctx.ChineseSubPath != ""
 }
 
 // Process merges English and Chinese subtitles with the LLM renderer.

@@ -85,7 +85,7 @@ func TestProcessorNamesAreSnakeCase(t *testing.T) {
 	names := []string{
 		ProcessorNameAnalyzer, ProcessorNameExtractor, ProcessorNameMerger,
 		ProcessorNameFontEmbedding, ProcessorNameOutput, ProcessorNameNotification,
-		ProcessorNameCleanup, ProcessorNameTranslationQueue, ProcessorNameBazarrSearch, ProcessorNameDualLanguage,
+		ProcessorNameCleanup, ProcessorNameTranslationQueue, ProcessorNameBazarrSearch,
 	}
 	snake := regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 	seen := map[string]bool{}

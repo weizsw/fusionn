@@ -15,6 +15,9 @@ import (
 	"github.com/fusionn/pkg/logger"
 )
 
+// DualLanguageProcessor handles the already-bilingual branch of the merge
+// stage. It is not a pipeline step: MergeStageProcessor chooses between this
+// branch and the LLM merger once per job.
 type DualLanguageProcessor struct {
 	openccConfig config.OpenCCConfig
 	styleConfig  config.ASSStyleConfig
@@ -28,27 +31,22 @@ func NewDualLanguageProcessor(openccCfg config.OpenCCConfig, styleCfg config.ASS
 	}
 }
 
-func (p *DualLanguageProcessor) Name() string {
-	return ProcessorNameDualLanguage
-}
-
-// ShouldRun checks Bazarr files and extracted embedded tracks. Both can
-// already be bilingual (for example a "简英双语" track); merging English into
-// them would show the English text twice.
-func (p *DualLanguageProcessor) ShouldRun(pctx *ProcessingContext) bool {
-	// Once a merge stage produced a bilingual file there is no Chinese source
-	// left to inspect; this also keeps a second pass a no-op.
+// isAlreadyBilingualCandidate checks Bazarr files and extracted embedded
+// tracks. Both can already be bilingual (for example a "简英双语" track);
+// merging English into them would show the English text twice.
+func isAlreadyBilingualCandidate(pctx *ProcessingContext) bool {
 	return (pctx.ChineseSubSource == ChineseSourceBazarr || pctx.ChineseSubSource == ChineseSourceExtracted) &&
-		pctx.ChineseSubPath != "" &&
-		pctx.MergedSubPath == ""
+		pctx.ChineseSubPath != ""
 }
 
-func (p *DualLanguageProcessor) Process(ctx context.Context, pctx *ProcessingContext) error {
+// process returns true when the subtitle was already bilingual and the stage
+// wrote (and styled) its ASS output. Otherwise the caller runs the LLM merge.
+func (p *DualLanguageProcessor) process(ctx context.Context, pctx *ProcessingContext) (bool, error) {
 	log := logger.Component("dual_language")
 
 	content, err := os.ReadFile(pctx.ChineseSubPath)
 	if err != nil {
-		return fmt.Errorf("read subtitle file: %w", err)
+		return false, fmt.Errorf("read subtitle file: %w", err)
 	}
 
 	text := string(content)
@@ -63,12 +61,12 @@ func (p *DualLanguageProcessor) Process(ctx context.Context, pctx *ProcessingCon
 	default:
 		log.Debug(ctx, "dual_language_skipped", "Unsupported subtitle format for dual-language detection",
 			zap.String("format", ext))
-		return nil
+		return false, nil
 	}
 
 	if !isDual {
 		log.Debug(ctx, "dual_language_skipped", "Subtitle is not dual-language, proceeding with normal merge")
-		return nil
+		return false, nil
 	}
 
 	log.Info(ctx, "dual_language_detected", "Dual-language subtitle detected, converting to styled ASS")
@@ -81,7 +79,7 @@ func (p *DualLanguageProcessor) Process(ctx context.Context, pctx *ProcessingCon
 		assContent, err = remapDualLanguageASS(text)
 	}
 	if err != nil {
-		return fmt.Errorf("convert dual-language subtitle: %w", err)
+		return false, fmt.Errorf("convert dual-language subtitle: %w", err)
 	}
 
 	if p.openccConfig.Enabled {
@@ -94,14 +92,14 @@ func (p *DualLanguageProcessor) Process(ctx context.Context, pctx *ProcessingCon
 	videoDir := filepath.Dir(pctx.VideoPath)
 	outputDir := filepath.Join(videoDir, fmt.Sprintf(".fusionn-dual-%s", uuid.New().String()))
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return fmt.Errorf("create output directory: %w", err)
+		return false, fmt.Errorf("create output directory: %w", err)
 	}
 
 	pctx.TempMergeDir = outputDir
 
 	outputPath := filepath.Join(outputDir, "dual_combined.ass")
 	if err := os.WriteFile(outputPath, []byte(assContent), 0644); err != nil {
-		return fmt.Errorf("write ASS file: %w", err)
+		return false, fmt.Errorf("write ASS file: %w", err)
 	}
 
 	pctx.MergedSubPath = outputPath
@@ -111,10 +109,10 @@ func (p *DualLanguageProcessor) Process(ctx context.Context, pctx *ProcessingCon
 	// Apply the same style here so merging LLM output never restyles it.
 	if p.styleConfig.Enabled {
 		if err := applyStyle(ctx, pctx.VideoPath, outputPath, p.styleConfig, p.styleProbe); err != nil {
-			return fmt.Errorf("apply style to dual-language ASS: %w", err)
+			return false, fmt.Errorf("apply style to dual-language ASS: %w", err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (p *DualLanguageProcessor) convertChineseInASS(ctx context.Context, assContent string, log logger.Logger) (string, error) {

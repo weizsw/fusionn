@@ -76,12 +76,11 @@ func NewService(cfg *config.Config, redisClient QueueClient, mergeQueue *queue.M
 
 	// Build merge pipeline (slow, runs asynchronously in queue)
 	mergePipeline := NewPipeline("merge")
-	mergerProc, err := NewConfiguredMergerProcessor(cfg.Subtitle)
+	mergeStage, err := NewMergeStageProcessor(cfg.Subtitle)
 	if err != nil {
 		return nil, err
 	}
-	mergePipeline.AddProcessor(NewDualLanguageProcessor(cfg.Subtitle.OpenCC, cfg.Subtitle.ASSStyle))
-	mergePipeline.AddProcessor(mergerProc)
+	mergePipeline.AddProcessor(mergeStage)
 	mergePipeline.AddProcessor(NewFontEmbeddingProcessor(cfg.Subtitle.FontEmbedding))
 	mergePipeline.AddProcessor(NewOutputProcessor(cfg.Subtitle.OutputSameDir))
 	notifier := NewNotificationProcessor(appriseClient, cfg.Apprise.Enabled)

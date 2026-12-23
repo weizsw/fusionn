@@ -59,7 +59,7 @@ func TestNewServiceLLMModeOmitsSDHProcessors(t *testing.T) {
 	if hasProcessorName(mergeNames, "conversion") {
 		t.Fatalf("removed conversion step must not be registered; merge pipeline = %v", mergeNames)
 	}
-	if !hasProcessorName(mergeNames, ProcessorNameMerger) || !hasProcessorName(mergeNames, ProcessorNameDualLanguage) {
+	if !hasProcessorName(mergeNames, ProcessorNameMerger) {
 		t.Fatalf("merge pipeline = %v", mergeNames)
 	}
 }
@@ -69,7 +69,6 @@ func TestNewServiceLLMModeOmitsSDHProcessors(t *testing.T) {
 // reordered by accident fails.
 func TestNewServicePipelineTopology(t *testing.T) {
 	llmMerge := []string{
-		ProcessorNameDualLanguage,
 		ProcessorNameMerger,
 		ProcessorNameFontEmbedding,
 		ProcessorNameOutput,
