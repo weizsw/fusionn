@@ -72,11 +72,11 @@ subtitle:
     # Docker Compose supplies http://word-align:8767 through the environment.
     word_align_url: ""
 
+    # Hide unpaired bracketed sound cues, e.g. [door slams], of an SDH English track.
+    strip_sdh_cues: true
+
   # Output: save merged subtitle to same directory as video file
   output_same_dir: true
-
-  # Hide English-only sound cues wrapped in brackets when the English source is an SDH track.
-  strip_sdh_cues: true
 
   # Language code variants for subtitle detection
   english_variants: ["eng", "en", "eng-us"]

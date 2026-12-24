@@ -30,9 +30,6 @@ type EpisodeRequest struct {
 	Translated bool
 	// SourceSDH reports that the English source track is an SDH track.
 	SourceSDH bool
-	// StripSDHCues hides one-sided bracket-wrapped English sound cues on SDH
-	// tracks at render time. Nil follows config (default true).
-	StripSDHCues *bool
 	// Engine sends the structured LLM questions. Nil uses NewEngine().
 	Engine *Engine
 	// WordTiming aligns English cues to word timestamps. Nil disables word
@@ -253,14 +250,11 @@ func PlanEpisode(ctx context.Context, req EpisodeRequest) ([]byte, Audit, error)
 		logger.Component("merger").Debug(ctx, "word_timestamps_received", "Received word timestamps for long English cues", zap.Int("cues", len(words)))
 	}
 
-	stripSDHCues := req.StripSDHCues == nil || *req.StripSDHCues
-	rendered, _, planAudit, hiddenAudit, err := renderPlanWithAudits(bundle, mapping, cfg, req.Style, width, height, words, req.SourceSDH && stripSDHCues)
+	rendered, _, planAudit, hiddenAudit, err := renderPlanWithAudits(bundle, mapping, cfg, req.Style, width, height, words, req.SourceSDH && cfg.StripSDHCues)
 	if err != nil {
 		return nil, audit, fmt.Errorf("render bilingual subtitles: %w", err)
 	}
-	if hiddenAudit != nil {
-		audit.HiddenSDHCues = hiddenAudit
-	}
+	audit.HiddenSDHCues = hiddenAudit
 	if planAudit != nil || hiddenAudit != nil {
 		audit.ScreenPlans = mergeScreenPlanAudits(audit.ScreenPlans, planAudit)
 		if req.Hooks.OnAudit != nil {

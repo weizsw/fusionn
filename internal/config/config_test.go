@@ -1297,24 +1297,24 @@ subtitle:
 	if err != nil {
 		t.Fatalf("Load() default error = %v", err)
 	}
-	if !cfg.Subtitle.StripSDHCues {
+	if !cfg.Subtitle.LLM.StripSDHCues {
 		t.Error("strip_sdh_cues = false, want true by default")
 	}
 
-	cfg, err = Load(writeConfig(t, base+"  strip_sdh_cues: false\n"))
+	cfg, err = Load(writeConfig(t, base+"    strip_sdh_cues: false\n"))
 	if err != nil {
 		t.Fatalf("Load() explicit false error = %v", err)
 	}
-	if cfg.Subtitle.StripSDHCues {
+	if cfg.Subtitle.LLM.StripSDHCues {
 		t.Error("strip_sdh_cues = true, want explicit false preserved")
 	}
 
-	t.Setenv("FUSIONN_SUBTITLE_STRIP_SDH_CUES", "false")
+	t.Setenv("FUSIONN_SUBTITLE_LLM_STRIP_SDH_CUES", "false")
 	cfg, err = Load(writeConfig(t, base))
 	if err != nil {
 		t.Fatalf("Load() env override error = %v", err)
 	}
-	if cfg.Subtitle.StripSDHCues {
+	if cfg.Subtitle.LLM.StripSDHCues {
 		t.Error("strip_sdh_cues = true, want environment false preserved")
 	}
 }
@@ -1331,8 +1331,8 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  strip_sdh_cues: true
   llm:
+    strip_sdh_cues: true
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
     cache_enabled: false
@@ -1342,7 +1342,7 @@ subtitle:
 		t.Fatalf("NewManager() error = %v", err)
 	}
 	defer mgr.Stop()
-	if !mgr.Get().Subtitle.StripSDHCues {
+	if !mgr.Get().Subtitle.LLM.StripSDHCues {
 		t.Fatal("initial strip_sdh_cues = false, want true")
 	}
 	changed := make(chan *Config, 1)
@@ -1354,8 +1354,8 @@ server:
   port: 8080
 subtitle:
   enabled: true
-  strip_sdh_cues: false
   llm:
+    strip_sdh_cues: false
     base_url: "http://127.0.0.1:3425/v1"
     model: "group/flash-models"
     cache_enabled: false
@@ -1364,7 +1364,7 @@ subtitle:
 	}
 	select {
 	case cfg := <-changed:
-		if cfg.Subtitle.StripSDHCues {
+		if cfg.Subtitle.LLM.StripSDHCues {
 			t.Fatal("reloaded strip_sdh_cues = true, want false")
 		}
 	case <-time.After(15 * time.Second):

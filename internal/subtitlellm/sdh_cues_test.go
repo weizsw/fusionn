@@ -20,21 +20,23 @@ func sdhCueFixture(t *testing.T) (Bundle, config.LLMConfig, *cannedPort) {
 			{ID: 6, Start: 16000, End: 18000, Display: "[door slams]"},
 		},
 		[]Cue{
-			{ID: 1, Start: 1000, End: 3000, Display: "你好"},
+			{ID: 1, Start: 1000, End: 4500, Display: "你好"},
 			{ID: 2, Start: 16000, End: 18000, Display: "关门声"},
 		},
 	)
 	port := newCannedPort(map[string]string{
 		"subtitle_mapping": `{"alignments":[{"en_ids":[1],"zh_ids":[1],"layer":"bottom","kind":"dialogue"},{"en_ids":[2],"zh_ids":[],"layer":"bottom","kind":"unknown"},{"en_ids":[3],"zh_ids":[],"layer":"bottom","kind":"unknown"},{"en_ids":[4],"zh_ids":[],"layer":"top","kind":"unknown"},{"en_ids":[5],"zh_ids":[],"layer":"bottom","kind":"unknown"},{"en_ids":[6],"zh_ids":[2],"layer":"bottom","kind":"dialogue"}]}`,
 	})
-	return bundle, episodeConfig(t), port
+	cfg := episodeConfig(t)
+	cfg.StripSDHCues = true
+	return bundle, cfg, port
 }
 
-func planSDHEpisode(t *testing.T, bundle Bundle, cfg config.LLMConfig, port *cannedPort, sourceSDH bool, strip *bool) (string, Audit) {
+func planSDHEpisode(t *testing.T, bundle Bundle, cfg config.LLMConfig, port *cannedPort, sourceSDH bool) (string, Audit) {
 	t.Helper()
 	rendered, audit, err := PlanEpisode(context.Background(), EpisodeRequest{
 		Bundle: bundle, Config: cfg, Style: renderTestStyle(), Width: 1920, Height: 1080,
-		Engine: &Engine{port: port}, SourceSDH: sourceSDH, StripSDHCues: strip,
+		Engine: &Engine{port: port}, SourceSDH: sourceSDH,
 	})
 	if err != nil {
 		t.Fatalf("PlanEpisode: %v", err)
@@ -44,11 +46,16 @@ func planSDHEpisode(t *testing.T, bundle Bundle, cfg config.LLMConfig, port *can
 
 func TestPlanEpisodeHidesOneSidedSDHSoundCues(t *testing.T) {
 	bundle, cfg, port := sdhCueFixture(t)
-	out, audit := planSDHEpisode(t, bundle, cfg, port, true, nil)
+	out, audit := planSDHEpisode(t, bundle, cfg, port, true)
 
 	events := parseDialogues(t, out)
 	for _, d := range events {
 		switch d.start {
+		case 1000:
+			// Its Chinese time overlaps the hidden cue 2; the pair is unchanged.
+			if d.end != 3000 || !strings.Contains(d.text, "你好") || !strings.Contains(d.text, "Hello") {
+				t.Fatalf("overlapping pair changed: %+v", d)
+			}
 		case 4000:
 			t.Fatalf("cue 2 [door slams] rendered: %s", out)
 		case 7000:
@@ -84,8 +91,8 @@ func TestPlanEpisodeHidesOneSidedSDHSoundCues(t *testing.T) {
 
 func TestPlanEpisodeKeepsSDHSoundCuesWhenStripDisabled(t *testing.T) {
 	bundle, cfg, port := sdhCueFixture(t)
-	off := false
-	out, audit := planSDHEpisode(t, bundle, cfg, port, true, &off)
+	cfg.StripSDHCues = false
+	out, audit := planSDHEpisode(t, bundle, cfg, port, true)
 	if !strings.Contains(out, "[door slams]") || !strings.Contains(out, "(sighs)") {
 		t.Fatalf("strip disabled still hid sound cues:\n%s", out)
 	}
@@ -96,7 +103,7 @@ func TestPlanEpisodeKeepsSDHSoundCuesWhenStripDisabled(t *testing.T) {
 
 func TestPlanEpisodeKeepsSDHSoundCuesOnNonSDHTrack(t *testing.T) {
 	bundle, cfg, port := sdhCueFixture(t)
-	out, audit := planSDHEpisode(t, bundle, cfg, port, false, nil)
+	out, audit := planSDHEpisode(t, bundle, cfg, port, false)
 	if !strings.Contains(out, "[door slams]") || !strings.Contains(out, "(sighs)") {
 		t.Fatalf("non-SDH track hid sound cues:\n%s", out)
 	}
@@ -107,16 +114,17 @@ func TestPlanEpisodeKeepsSDHSoundCuesOnNonSDHTrack(t *testing.T) {
 
 func TestPlanEpisodeSDHStripReusesCachedAlignment(t *testing.T) {
 	bundle, cfg, port := sdhCueFixture(t)
-	first, _ := planSDHEpisode(t, bundle, cfg, port, false, nil)
+	cfg.StripSDHCues = false
+	first, _ := planSDHEpisode(t, bundle, cfg, port, false)
 	calls := port.totalCalls()
-	second, audit := planSDHEpisode(t, bundle, cfg, port, true, nil)
-	if port.totalCalls() != calls {
-		t.Fatalf("changing SDH flag issued %d model calls, want 0 (cache reuse)", port.totalCalls()-calls)
-	}
-	if !strings.Contains(first, "0:00:04.00") || strings.Contains(second, "0:00:04.00") {
-		t.Fatalf("render-only hiding changed cache behavior:\nfirst=%s\nsecond=%s", first, second)
-	}
-	if audit.HiddenSDHCues == nil || audit.HiddenSDHCues.Count != 2 {
-		t.Fatalf("HiddenSDHCues = %+v, want 2 hidden", audit.HiddenSDHCues)
+	for _, tc := range []struct{ strip, sdh bool }{{false, true}, {true, false}, {true, true}} {
+		cfg.StripSDHCues = tc.strip
+		out, audit := planSDHEpisode(t, bundle, cfg, port, tc.sdh)
+		if port.totalCalls() != calls {
+			t.Fatalf("%+v issued %d model calls, want 0 (cache reuse)", tc, port.totalCalls()-calls)
+		}
+		if hidden := tc.strip && tc.sdh; hidden == (out == first) || hidden != (audit.HiddenSDHCues != nil) {
+			t.Fatalf("%+v: audit %+v, output:\n%s", tc, audit.HiddenSDHCues, out)
+		}
 	}
 }

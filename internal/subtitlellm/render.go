@@ -94,7 +94,7 @@ func renderPlanWithAudits(bundle Bundle, mapping Mapping, llmcfg config.LLMConfi
 	}
 	checks := newSplitChecks(mapping.SplitChecks, false)
 	blocks := splitLongBlocks(buildBlocks(mapping, en, zh, llmcfg, words, checks), en, zh, llmcfg, words, checks)
-	blocks, hiddenAudit := hideSDHCues(blocks, en, zh, stripSDH)
+	blocks, hiddenAudit := hideSDHCues(blocks, mapping, en, stripSDH)
 	effective := adaptedRenderStyle(renderBaseStyle(style), width, height)
 	geometry := renderGeometry{
 		zhFontSize:   float64(effective.PrimarySize),
@@ -512,71 +512,41 @@ func yieldToChineseSingles(blocks []block, mapping Mapping, zh map[int]Cue) {
 	}
 }
 
-// hideSDHCues removes one-sided English cues that are wholly bracket-wrapped
-// sound cues (not lyrics or mixed lyric/dialogue) when the English source is
-// an SDH track. Every hidden cue is recorded so coverage still verifies and
-// the audit shows the hidden IDs.
-func hideSDHCues(blocks []block, en, zh map[int]Cue, strip bool) ([]block, *HiddenSDHCueAudit) {
+// hideSDHCues removes the SDH sound cues that the alignment left without a
+// Chinese partner: the whole cue is bracket-wrapped and is not lyric. The
+// mapping decides the pairing, so an English-only slice of a paired group
+// stays. The returned audit keeps every hidden ID covered and visible.
+func hideSDHCues(blocks []block, mapping Mapping, en map[int]Cue, strip bool) ([]block, *HiddenSDHCueAudit) {
 	if !strip {
 		return blocks, nil
 	}
+	hidden := map[int]bool{}
 	var ids []int
-	for _, b := range blocks {
-		if len(b.enIDs) == 0 || len(b.zhIDs) > 0 {
+	for _, group := range mapping.Groups {
+		if len(group.ZHIDs) > 0 {
 			continue
 		}
-		for _, id := range b.enIDs {
-			cue, ok := en[id]
-			if !ok {
-				continue
+		for _, cue := range cuesFor(en, group.ENIDs) {
+			role := cueRoleOf(cue)
+			if role.Wrapped && role.Kind != RoleLyric && role.Kind != RoleMixedLyric {
+				hidden[cue.ID] = true
+				ids = append(ids, cue.ID)
 			}
-			if !oneSidedSoundCue(cue, zh) {
-				continue
-			}
-			ids = append(ids, id)
 		}
 	}
 	if len(ids) == 0 {
 		return blocks, nil
 	}
-	hidden := make(map[int]bool, len(ids))
-	for _, id := range ids {
-		hidden[id] = true
-	}
+	// A cue with no partner always renders as its own one-cue block.
 	var kept []block
 	for _, b := range blocks {
-		if len(b.enIDs) > 0 && len(b.zhIDs) == 0 && allHidden(b.enIDs, hidden) {
+		if len(b.zhIDs) == 0 && len(b.enIDs) == 1 && hidden[b.enIDs[0]] {
 			continue
 		}
 		kept = append(kept, b)
 	}
 	sort.Ints(ids)
 	return kept, &HiddenSDHCueAudit{Count: len(ids), IDs: ids}
-}
-
-// oneSidedSoundCue reports whether cue is an SDH sound cue with no Chinese
-// partner: whole bracket-wrapped text that is not lyric or mixed lyric, and
-// no Chinese cue overlapping its time window.
-func oneSidedSoundCue(cue Cue, zh map[int]Cue) bool {
-	role := cueRoleOf(cue)
-	if !role.Wrapped || role.Kind == RoleLyric || role.Kind == RoleMixedLyric {
-		return false
-	}
-	for _, z := range zh {
-		if max(cue.Start, z.Start) < min(cue.End, z.End) {
-			return false
-		}
-	}
-	return true
-}
-
-func allHidden(ids []int, hidden map[int]bool) bool {
-	for _, id := range ids {
-		if !hidden[id] {
-			return false
-		}
-	}
-	return true
 }
 
 func verifySourceCoverage(blocks []block, en, zh map[int]Cue, hidden *HiddenSDHCueAudit) error {

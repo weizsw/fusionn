@@ -151,6 +151,7 @@ subtitle:
     en_chars: 65
     zh_chars: 20 # S02E08 tested value; the code default is 25
     word_align_url: "" # Compose injects http://word-align:8767
+    strip_sdh_cues: true # hide unpaired [sound cues] of SDH English tracks
 ```
 
 Use `http://127.0.0.1:3425/v1` when fusionn runs on the host. Linux containers need a reachable host address instead of `host.docker.internal`.
