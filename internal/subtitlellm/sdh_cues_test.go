@@ -128,3 +128,37 @@ func TestPlanEpisodeSDHStripReusesCachedAlignment(t *testing.T) {
 		}
 	}
 }
+
+// A cue that starts and ends with a bracket can still hold spoken words; only a
+// cue with no text outside its brackets is a sound cue.
+func TestPlanEpisodeKeepsSpeechBetweenBrackets(t *testing.T) {
+	for _, tc := range []struct {
+		plain  string
+		hidden bool
+	}{
+		{"(sighs)\n(door slams)", true},
+		{"[door slams (loudly)]", true},
+		{"(Laughs) Fine. (sighs)", false},
+		{"[sighs]\nI know.\n[door slams]", false},
+	} {
+		t.Run(tc.plain, func(t *testing.T) {
+			display := joinCueLines(tc.plain)
+			bundle := makeBundle(
+				[]Cue{
+					{ID: 1, Start: 1000, End: 3000, Display: "Hello"},
+					{ID: 2, Start: 4000, End: 6000, Plain: tc.plain, Display: display},
+				},
+				[]Cue{{ID: 1, Start: 1000, End: 3000, Display: "你好"}},
+			)
+			port := newCannedPort(map[string]string{
+				"subtitle_mapping": `{"alignments":[{"en_ids":[1],"zh_ids":[1],"layer":"bottom","kind":"dialogue"},{"en_ids":[2],"zh_ids":[],"layer":"bottom","kind":"unknown"}]}`,
+			})
+			cfg := episodeConfig(t)
+			cfg.StripSDHCues = true
+			out, audit := planSDHEpisode(t, bundle, cfg, port, true)
+			if strings.Contains(out, display) == tc.hidden || (audit.HiddenSDHCues != nil) != tc.hidden {
+				t.Fatalf("hidden audit = %+v, want hidden %v:\n%s", audit.HiddenSDHCues, tc.hidden, out)
+			}
+		})
+	}
+}

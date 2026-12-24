@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/fusionn/internal/config"
@@ -528,7 +529,7 @@ func hideSDHCues(blocks []block, mapping Mapping, en map[int]Cue, strip bool) ([
 		}
 		for _, cue := range cuesFor(en, group.ENIDs) {
 			role := cueRoleOf(cue)
-			if role.Wrapped && role.Kind != RoleLyric && role.Kind != RoleMixedLyric {
+			if role.Wrapped && role.Kind != RoleLyric && role.Kind != RoleMixedLyric && onlyBracketedText(cue.Plain) {
 				hidden[cue.ID] = true
 				ids = append(ids, cue.ID)
 			}
@@ -547,6 +548,27 @@ func hideSDHCues(blocks []block, mapping Mapping, en map[int]Cue, strip bool) ([
 	}
 	sort.Ints(ids)
 	return kept, &HiddenSDHCueAudit{Count: len(ids), IDs: ids}
+}
+
+// onlyBracketedText reports whether all text sits inside brackets. cueRole's
+// Wrapped compares only the first and last bracket, so "(Laughs) Fine. (sighs)"
+// is wrapped but still holds spoken words. Unbalanced brackets report false.
+func onlyBracketedText(text string) bool {
+	depth := 0
+	for _, r := range text {
+		switch {
+		case strings.ContainsRune("([（【", r):
+			depth++
+		case strings.ContainsRune(")]）】", r):
+			depth--
+			if depth < 0 {
+				return false
+			}
+		case depth == 0 && !unicode.IsSpace(r):
+			return false
+		}
+	}
+	return depth == 0
 }
 
 func verifySourceCoverage(blocks []block, en, zh map[int]Cue, hidden *HiddenSDHCueAudit) error {
