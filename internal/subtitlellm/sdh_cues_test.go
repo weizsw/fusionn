@@ -129,19 +129,29 @@ func TestPlanEpisodeSDHStripReusesCachedAlignment(t *testing.T) {
 	}
 }
 
-// A cue that starts and ends with a bracket can still hold spoken words; only a
-// cue with no text outside its brackets is a sound cue.
-func TestPlanEpisodeKeepsSpeechBetweenBrackets(t *testing.T) {
+// A cue is a sound cue only when nothing but speaker marks sits outside its
+// brackets, and text the model placed on screen is never one.
+func TestPlanEpisodeTellsSoundCuesFromSpeechAndOnScreenText(t *testing.T) {
 	for _, tc := range []struct {
 		plain  string
+		kind   string
 		hidden bool
 	}{
-		{"(sighs)\n(door slams)", true},
-		{"[door slams (loudly)]", true},
-		{"(Laughs) Fine. (sighs)", false},
-		{"[sighs]\nI know.\n[door slams]", false},
+		{"(sighs)\n(door slams)", KindUnknown, true},
+		{"[door slams (loudly)]", KindUnknown, true},
+		{"[door\nslams]", KindUnknown, true},
+		{"[door slams]", KindDialogue, true},
+		{"- [sighs]", KindUnknown, true},
+		{"- [sighs]\n- [groans]", KindUnknown, true},
+		{"[sighs]\n- [groans]", KindUnknown, true},
+		{"- [sighs]\n- I know.", KindUnknown, false},
+		{"- [♪ upbeat music ♪]\n- [groans]", KindUnknown, false},
+		{"(Laughs) Fine. (sighs)", KindUnknown, false},
+		{"[sighs]\nI know.\n[door slams]", KindUnknown, false},
+		{"(sighs]", KindUnknown, false},
+		{"[London, 1944]", KindOnScreenText, false},
 	} {
-		t.Run(tc.plain, func(t *testing.T) {
+		t.Run(tc.kind+"/"+tc.plain, func(t *testing.T) {
 			display := joinCueLines(tc.plain)
 			bundle := makeBundle(
 				[]Cue{
@@ -151,14 +161,40 @@ func TestPlanEpisodeKeepsSpeechBetweenBrackets(t *testing.T) {
 				[]Cue{{ID: 1, Start: 1000, End: 3000, Display: "你好"}},
 			)
 			port := newCannedPort(map[string]string{
-				"subtitle_mapping": `{"alignments":[{"en_ids":[1],"zh_ids":[1],"layer":"bottom","kind":"dialogue"},{"en_ids":[2],"zh_ids":[],"layer":"bottom","kind":"unknown"}]}`,
+				"subtitle_mapping": `{"alignments":[{"en_ids":[1],"zh_ids":[1],"layer":"bottom","kind":"dialogue"},{"en_ids":[2],"zh_ids":[],"layer":"bottom","kind":"` + tc.kind + `"}]}`,
 			})
 			cfg := episodeConfig(t)
 			cfg.StripSDHCues = true
 			out, audit := planSDHEpisode(t, bundle, cfg, port, true)
-			if strings.Contains(out, display) == tc.hidden || (audit.HiddenSDHCues != nil) != tc.hidden {
+			rendered := false
+			for _, d := range parseDialogues(t, out) {
+				rendered = rendered || d.start == 4000
+			}
+			if rendered == tc.hidden || (audit.HiddenSDHCues != nil) != tc.hidden {
 				t.Fatalf("hidden audit = %+v, want hidden %v:\n%s", audit.HiddenSDHCues, tc.hidden, out)
 			}
 		})
 	}
+}
+
+// The audit file exists only with the cache on, so the log must name the hidden
+// cues too.
+func TestPlanEpisodeLogsHiddenSDHCues(t *testing.T) {
+	bundle, cfg, port := sdhCueFixture(t)
+	cfg.CacheEnabled = false
+	buf := capturePanicLogs(t)
+	planSDHEpisode(t, bundle, cfg, port, false)
+	if strings.Contains(buf.String(), "event=sdh_cues_hidden") {
+		t.Fatalf("logged hidden cues when none were hidden:\n%s", buf.String())
+	}
+	planSDHEpisode(t, bundle, cfg, port, true)
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(line, "event=sdh_cues_hidden") {
+			if !strings.Contains(line, " INFO ") || !strings.Contains(line, "count=2") || !strings.Contains(line, `cue_ids="[2 3]"`) {
+				t.Fatalf("hidden cue line = %s", line)
+			}
+			return
+		}
+	}
+	t.Fatalf("no sdh_cues_hidden line:\n%s", buf.String())
 }

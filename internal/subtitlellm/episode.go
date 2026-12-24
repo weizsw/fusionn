@@ -255,6 +255,10 @@ func PlanEpisode(ctx context.Context, req EpisodeRequest) ([]byte, Audit, error)
 		return nil, audit, fmt.Errorf("render bilingual subtitles: %w", err)
 	}
 	audit.HiddenSDHCues = hiddenAudit
+	if hiddenAudit != nil {
+		logger.Component("merger").Info(ctx, "sdh_cues_hidden", "Hid unpaired sound cues of the SDH English track",
+			zap.Int("count", hiddenAudit.Count), zap.Ints("cue_ids", hiddenAudit.IDs))
+	}
 	if planAudit != nil || hiddenAudit != nil {
 		audit.ScreenPlans = mergeScreenPlanAudits(audit.ScreenPlans, planAudit)
 		if req.Hooks.OnAudit != nil {

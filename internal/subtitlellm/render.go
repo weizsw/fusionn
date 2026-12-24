@@ -514,9 +514,10 @@ func yieldToChineseSingles(blocks []block, mapping Mapping, zh map[int]Cue) {
 }
 
 // hideSDHCues removes the SDH sound cues that the alignment left without a
-// Chinese partner: the whole cue is bracket-wrapped and is not lyric. The
+// Chinese partner: the cue holds only bracketed text and is not lyric. The
 // mapping decides the pairing, so an English-only slice of a paired group
-// stays. The returned audit keeps every hidden ID covered and visible.
+// stays, and so does a group the model classified as on-screen text. The
+// returned audit keeps every hidden ID covered and visible.
 func hideSDHCues(blocks []block, mapping Mapping, en map[int]Cue, strip bool) ([]block, *HiddenSDHCueAudit) {
 	if !strip {
 		return blocks, nil
@@ -524,12 +525,12 @@ func hideSDHCues(blocks []block, mapping Mapping, en map[int]Cue, strip bool) ([
 	hidden := map[int]bool{}
 	var ids []int
 	for _, group := range mapping.Groups {
-		if len(group.ZHIDs) > 0 {
+		if len(group.ZHIDs) > 0 || group.Kind == KindOnScreenText {
 			continue
 		}
 		for _, cue := range cuesFor(en, group.ENIDs) {
 			role := cueRoleOf(cue)
-			if role.Wrapped && role.Kind != RoleLyric && role.Kind != RoleMixedLyric && onlyBracketedText(cue.Plain) {
+			if role.Kind != RoleLyric && role.Kind != RoleMixedLyric && onlyBracketedText(cue.Plain) {
 				hidden[cue.ID] = true
 				ids = append(ids, cue.ID)
 			}
@@ -550,25 +551,32 @@ func hideSDHCues(blocks []block, mapping Mapping, en map[int]Cue, strip bool) ([
 	return kept, &HiddenSDHCueAudit{Count: len(ids), IDs: ids}
 }
 
-// onlyBracketedText reports whether all text sits inside brackets. cueRole's
-// Wrapped compares only the first and last bracket, so "(Laughs) Fine. (sighs)"
-// is wrapped but still holds spoken words. Unbalanced brackets report false.
+// onlyBracketedText reports whether a cue holds bracketed text and nothing else,
+// apart from the speaker marks that open its lines. cueRole's Wrapped compares
+// only the first and last bracket, so "(Laughs) Fine. (sighs)" is wrapped but
+// still holds spoken words. Unbalanced brackets report false.
 func onlyBracketedText(text string) bool {
-	depth := 0
-	for _, r := range text {
-		switch {
-		case strings.ContainsRune("([（【", r):
-			depth++
-		case strings.ContainsRune(")]）】", r):
-			depth--
-			if depth < 0 {
+	var expected []rune // closing brackets still open, innermost last
+	bracketed := false
+	for _, line := range strings.Split(text, "\n") {
+		if len(expected) == 0 {
+			line, _ = speakerMarkText(line)
+		}
+		for _, r := range line {
+			closeRune, opens := bracketPairs[r]
+			switch {
+			case opens:
+				expected, bracketed = append(expected, closeRune), true
+			case len(expected) > 0:
+				if r == expected[len(expected)-1] {
+					expected = expected[:len(expected)-1]
+				}
+			case !unicode.IsSpace(r):
 				return false
 			}
-		case depth == 0 && !unicode.IsSpace(r):
-			return false
 		}
 	}
-	return depth == 0
+	return bracketed && len(expected) == 0
 }
 
 func verifySourceCoverage(blocks []block, en, zh map[int]Cue, hidden *HiddenSDHCueAudit) error {

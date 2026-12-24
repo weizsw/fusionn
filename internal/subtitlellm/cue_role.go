@@ -162,15 +162,17 @@ func cueLines(plain string) []string {
 	return lines
 }
 
+// bracketPairs maps each opening bracket to its closing one.
+var bracketPairs = map[rune]rune{'（': '）', '(': ')', '[': ']', '【': '】'}
+
 // textBracketWrapped reports whether the whole trimmed text starts with an
 // opening bracket and ends with its matching closing bracket (the timing
 // rule's bracket check).
 func textBracketWrapped(text string) bool {
-	pairs := map[rune]rune{'（': '）', '(': ')', '[': ']', '【': '】'}
 	runes := []rune(text)
 	if len(runes) < 2 {
 		return false
 	}
-	closeRune, ok := pairs[runes[0]]
+	closeRune, ok := bracketPairs[runes[0]]
 	return ok && runes[len(runes)-1] == closeRune
 }
