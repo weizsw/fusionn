@@ -320,6 +320,7 @@ func TestAskModelCacheWriteFailureTolerated(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chmod(cacheDir, 0o755) }) //nolint:errcheck
 
+	buf := capturePanicLogs(t)
 	port := httpChatPort{client: server.Client(), endpoint: server.URL + "/v1/chat/completions"}
 	call := askModel(context.Background(), splitCheckQuestion(), cfg, cacheDir, port)
 	if call.Err != nil {
@@ -330,6 +331,75 @@ func TestAskModelCacheWriteFailureTolerated(t *testing.T) {
 	}
 	if !call.Value[0] || call.Accounting.Requests != 1 {
 		t.Fatalf("value = %v accounting = %+v, want valid answer", call.Value, call.Accounting)
+	}
+	// Every later run pays for the same request again, so the default level
+	// must show it.
+	if logs := buf.String(); !strings.Contains(logs, " WARN ") || !strings.Contains(logs, "event=cache_write_failed") {
+		t.Fatalf("cache write failure is not a WARN:\n%s", logs)
+	}
+}
+
+// A corrupt record in a directory that refuses removal is still only a cache
+// miss for a post-window phase, while alignment keeps it fatal.
+func TestAskModelUnremovableCorruptCache(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses file permissions")
+	}
+	for _, tc := range []struct {
+		name, content string
+	}{
+		{"truncated json", "{not json"},
+		{"invalid cached answer", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			port := newCannedPort(map[string]string{"split_check": `{"items":[{"id":0,"same":true}]}`})
+			cfg := testConfig(t, "http://unused.invalid/v1")
+			cacheDir := t.TempDir()
+			if first := askModel(context.Background(), splitCheckQuestion(), cfg, cacheDir, port); first.Err != nil {
+				t.Fatal(first.Err)
+			}
+			entries, err := os.ReadDir(cacheDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("cache entries = %v, err = %v", entries, err)
+			}
+			path := filepath.Join(cacheDir, entries[0].Name())
+			content := tc.content
+			if content == "" {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var record cacheRecord
+				if err := json.Unmarshal(data, &record); err != nil {
+					t.Fatal(err)
+				}
+				record.Response = json.RawMessage(`{"items":[]}`)
+				invalid, err := json.Marshal(&record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				content = string(invalid)
+			}
+			writeFile(t, path, content)
+			if err := os.Chmod(cacheDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(cacheDir, 0o755) }) //nolint:errcheck
+
+			phase := askModel(context.Background(), splitCheckQuestion(), cfg, cacheDir, port)
+			if phase.Err != nil || phase.Accounting.Requests != 1 || !phase.Value[0] {
+				t.Fatalf("phase call = %+v, want a fresh answer", phase)
+			}
+			if phase.Corruption == nil || phase.Corruption.Path != path {
+				t.Fatalf("corruption = %+v, want it reported for %s", phase.Corruption, path)
+			}
+
+			align := splitCheckQuestion()
+			align.cacheReadFatal = true
+			if fatal := askModel(context.Background(), align, cfg, cacheDir, port); fatal.Err == nil || fatal.Kind != llmCallCacheIO {
+				t.Fatalf("align-style removal error = %v kind %d, want fatal cache I/O", fatal.Err, fatal.Kind)
+			}
+		})
 	}
 }
 

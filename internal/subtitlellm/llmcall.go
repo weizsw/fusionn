@@ -109,8 +109,9 @@ type llmQuestion[T any] struct {
 	cachePrefix string
 	recordIndex int
 	errorPrefix string
-	// cacheReadFatal keeps alignment's hard error on an unreadable cache
-	// record; post-window phases have always treated such a record as a miss.
+	// cacheReadFatal keeps alignment's hard error on a cache record that cannot
+	// be read, or is corrupt and cannot be removed; post-window phases have
+	// always treated such a record as a miss.
 	cacheReadFatal bool
 	validate       func(json.RawMessage) (T, error)
 }
@@ -184,35 +185,35 @@ func askModel[T any](ctx context.Context, q llmQuestion[T], cfg config.LLMConfig
 	if cacheDir != "" {
 		path = filepath.Join(cacheDir, q.cachePrefix+key[:16]+".json")
 		record, readErr := readCacheRecord(path, requestHash)
-		if readErr != nil {
-			var corrupt *cacheCorruptError
-			if errors.As(readErr, &corrupt) {
-				result.Corruption = &cacheCorruption{Path: path, Reason: corrupt.cause}
-				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					result.Err = fmt.Errorf("remove corrupt alignment cache %q: %w", filepath.Base(path), removeErr)
-					result.Kind = llmCallCacheIO
-					return result
-				}
-			} else if q.cacheReadFatal {
+		var corrupt *cacheCorruptError
+		var corruptReason error
+		switch {
+		case errors.As(readErr, &corrupt):
+			corruptReason = corrupt.cause
+		case readErr != nil:
+			if q.cacheReadFatal {
 				result.Err = fmt.Errorf("read alignment cache %q: %w", filepath.Base(path), readErr)
 				result.Kind = llmCallCacheIO
 				return result
 			}
-		} else if record != nil {
+		case record != nil:
 			answer, validationErr := q.validate(record.Response)
-			if validationErr != nil {
-				result.Corruption = &cacheCorruption{Path: path, Reason: validationErr}
-				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					result.Err = fmt.Errorf("remove corrupt alignment cache %q: %w", filepath.Base(path), removeErr)
-					result.Kind = llmCallCacheIO
-					return result
-				}
-			} else {
+			if validationErr == nil {
 				record.CacheHit = true
 				touchCacheRecord(ctx, path)
 				result.Value = answer
 				result.Record = record
 				result.Accounting.CacheHits = 1
+				return result
+			}
+			corruptReason = validationErr
+		}
+		if corruptReason != nil {
+			result.Corruption = &cacheCorruption{Path: path, Reason: corruptReason}
+			removeErr := os.Remove(path)
+			if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) && q.cacheReadFatal {
+				result.Err = fmt.Errorf("remove corrupt alignment cache %q: %w", filepath.Base(path), removeErr)
+				result.Kind = llmCallCacheIO
 				return result
 			}
 		}
@@ -255,7 +256,7 @@ func askModel[T any](ctx context.Context, q llmQuestion[T], cfg config.LLMConfig
 					if writeErr := writeCacheRecord(path, record); writeErr != nil {
 						// The answer stays valid when the cache cannot be written.
 						result.WriteErr = writeErr
-						logger.Component("llm_alignment").Debug(ctx, "cache_write_failed", "Failed to write alignment cache",
+						logger.Component("llm_alignment").Warn(ctx, "cache_write_failed", "Failed to write an LLM cache record, the next run asks the model again",
 							zap.String("path", path), zap.Error(writeErr))
 					}
 				}
