@@ -227,9 +227,20 @@ func (p *BazarrSearchProcessor) checkAndSetSubtitle(ctx context.Context, pctx *P
 
 	log.Debug(ctx, "search_sidecar", "Language not missing anymore, searching for sidecar files",
 		zap.String("language", p.languageCode))
+	apiSubPath := ""
+	for _, s := range subtitles {
+		if s.Code2 == p.languageCode && s.Path != "" {
+			apiSubPath = s.Path
+			break
+		}
+	}
+
 	subPath := p.findChineseSidecar(ctx, pctx.VideoPath, log)
 	if subPath != "" {
 		log.Info(ctx, "subtitle_found", "Found Chinese subtitle from Bazarr", zap.String("path", subPath))
+		if err := p.waitForSubtitleSync(ctx, subPath, apiSubPath, log); err != nil {
+			return err
+		}
 		pctx.ChineseSubPath = subPath
 		pctx.ChineseSubSource = ChineseSourceBazarr
 		pctx.NeedsConversion = isTraditionalChinesePath(subPath)
@@ -241,6 +252,9 @@ func (p *BazarrSearchProcessor) checkAndSetSubtitle(ctx context.Context, pctx *P
 			_, statErr := os.Stat(s.Path)
 			if statErr == nil {
 				log.Info(ctx, "subtitle_found", "Found Chinese subtitle from Bazarr API path", zap.String("path", s.Path))
+				if err := p.waitForSubtitleSync(ctx, s.Path, s.Path, log); err != nil {
+					return err
+				}
 				pctx.ChineseSubPath = s.Path
 				pctx.ChineseSubSource = ChineseSourceBazarr
 				pctx.NeedsConversion = isTraditionalChinesePath(s.Path)
@@ -253,6 +267,96 @@ func (p *BazarrSearchProcessor) checkAndSetSubtitle(ctx context.Context, pctx *P
 
 	log.Info(ctx, "search_completed", "Bazarr search completed but subtitle file not found locally")
 	return nil
+}
+
+// waitForSubtitleSync waits until Bazarr has no pending or running subsync job
+// for the downloaded subtitle. Bazarr enqueues "Syncing <path>" before marking
+// the language as present, so polling /api/system/jobs prevents reading the
+// unsynced file mid-sync while returning immediately when subsync is disabled.
+func (p *BazarrSearchProcessor) waitForSubtitleSync(ctx context.Context, subPath, apiSubPath string, log logger.Logger) error {
+	if p.client == nil {
+		return nil
+	}
+
+	started := time.Now()
+	deadline := started.Add(p.pollTimeout)
+	attempt := 0
+	waited := false
+
+	for {
+		attempt++
+		jobs, err := p.client.GetJobs(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Warn(ctx, "sync_check_failed", "Failed to query Bazarr jobs for subtitle sync, proceeding with subtitle",
+				zap.String("path", subPath), zap.Error(err))
+			return nil
+		}
+
+		activeJob, syncing := findActiveSyncJob(jobs, subPath, apiSubPath)
+		if !syncing {
+			if waited {
+				log.Info(ctx, "sync_completed", "Bazarr subtitle sync finished",
+					zap.String("path", subPath), zap.Int("attempts", attempt), logger.DurMs(time.Since(started)))
+			}
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			log.Warn(ctx, "sync_timeout", "Timed out waiting for Bazarr subtitle sync, proceeding with subtitle",
+				zap.String("path", subPath), zap.Int("job_id", activeJob.JobID),
+				zap.String("status", activeJob.Status), zap.Int("attempts", attempt))
+			return nil
+		}
+
+		if !waited {
+			waited = true
+			log.Info(ctx, "sync_waiting", "Waiting for Bazarr subtitle sync to finish",
+				zap.String("path", subPath), zap.Int("job_id", activeJob.JobID), zap.String("status", activeJob.Status))
+		} else {
+			log.Debug(ctx, "sync_waiting", "Bazarr subtitle sync still in progress",
+				zap.String("path", subPath), zap.Int("job_id", activeJob.JobID),
+				zap.String("status", activeJob.Status), zap.Int("attempt", attempt))
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(p.pollInterval):
+		}
+	}
+}
+
+func findActiveSyncJob(jobs []bazarr.JobInfo, subPath, apiSubPath string) (bazarr.JobInfo, bool) {
+	for _, job := range jobs {
+		if job.Status != "pending" && job.Status != "running" {
+			continue
+		}
+		target, ok := strings.CutPrefix(job.JobName, "Syncing ")
+		if !ok {
+			continue
+		}
+		target = strings.TrimSpace(target)
+		if target == "" {
+			continue
+		}
+		if matchesSubtitlePath(target, subPath) || (apiSubPath != "" && matchesSubtitlePath(target, apiSubPath)) {
+			return job, true
+		}
+	}
+	return bazarr.JobInfo{}, false
+}
+
+func matchesSubtitlePath(jobPath, candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	if filepath.Clean(jobPath) == filepath.Clean(candidate) {
+		return true
+	}
+	return filepath.Base(jobPath) == filepath.Base(candidate)
 }
 
 // isTraditionalChinesePath reports whether the file name carries a Traditional

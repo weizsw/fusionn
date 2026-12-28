@@ -193,3 +193,50 @@ func TestGetEpisodeSubtitles_NotFound(t *testing.T) {
 		t.Error("Expected error for empty response")
 	}
 }
+
+func TestGetJobs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("Expected GET, got %s", r.Method)
+		}
+		if r.URL.Path != "/api/system/jobs" {
+			t.Errorf("Expected /api/system/jobs, got %s", r.URL.Path)
+		}
+		if r.Header.Get("X-API-KEY") != "test-key" {
+			t.Errorf("Expected API key 'test-key', got %s", r.Header.Get("X-API-KEY"))
+		}
+		resp := JobListResponse{
+			Data: []JobInfo{
+				{JobID: 12, JobName: "Syncing /movies/Movie.zh.srt", Status: "running"},
+				{JobID: 13, JobName: "Synced /movies/Other.zh.srt", Status: "completed"},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "test-key", 30)
+	jobs, err := client.GetJobs(context.Background())
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("Expected 2 jobs, got %d", len(jobs))
+	}
+	if jobs[0].JobID != 12 || jobs[0].Status != "running" || jobs[0].JobName != "Syncing /movies/Movie.zh.srt" {
+		t.Errorf("Unexpected first job: %+v", jobs[0])
+	}
+}
+
+func TestGetJobs_ServerError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "test-key", 30)
+	if _, err := client.GetJobs(context.Background()); err == nil {
+		t.Error("Expected error for 404 response")
+	}
+}

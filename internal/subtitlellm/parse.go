@@ -83,15 +83,21 @@ func parseTrack(path string) ([]Cue, error) {
 
 	result := make([]Cue, 0, len(cues))
 	for i, cue := range cues {
-		if cue.start < 0 || cue.end <= cue.start {
+		if cue.start < 0 || cue.end < cue.start {
 			return nil, fmt.Errorf("invalid source time for %s cue %d (%d-%d)", filepath.Base(path), i+1, cue.start, cue.end)
+		}
+		if cue.end == cue.start {
+			continue
 		}
 		style, ok := styles[cue.style]
 		if !ok {
 			// Unknown or absent styles use the pysubs2 default (bottom center).
 			style = styleInfo{alignment: 2}
 		}
-		result = append(result, buildCue(i+1, cue, style, playResX, playResY))
+		result = append(result, buildCue(len(result)+1, cue, style, playResX, playResY))
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("no subtitle cues found")
 	}
 	return result, nil
 }

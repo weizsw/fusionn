@@ -180,6 +180,42 @@ func TestLoadSourcesRejectsInvalidTime(t *testing.T) {
 	}
 }
 
+func TestLoadSourcesSkipsZeroDurationCues(t *testing.T) {
+	dir := t.TempDir()
+	enPath := filepath.Join(dir, "en.srt")
+	zhPath := filepath.Join(dir, "zh.srt")
+	writeFile(t, enPath, "1\n00:00:01,000 --> 00:00:03,000\nHello\n\n"+
+		"2\n00:00:04,000 --> 00:00:06,000\nWorld\n")
+	writeFile(t, zhPath, "1\n00:00:01,000 --> 00:00:03,000\n你好\n\n"+
+		"2\n00:00:03,500 --> 00:00:03,500\n瞬时字幕\n\n"+
+		"3\n00:00:04,000 --> 00:00:06,000\n世界\n")
+
+	bundle, err := LoadSources(enPath, zhPath)
+	if err != nil {
+		t.Fatalf("LoadSources() error = %v", err)
+	}
+	if len(bundle.ZH) != 2 {
+		t.Fatalf("zh cue count = %d, want 2", len(bundle.ZH))
+	}
+	if bundle.ZH[0].ID != 1 || bundle.ZH[0].Plain != "你好" {
+		t.Fatalf("zh[0] = %+v", bundle.ZH[0])
+	}
+	if bundle.ZH[1].ID != 2 || bundle.ZH[1].Plain != "世界" {
+		t.Fatalf("zh[1] = %+v", bundle.ZH[1])
+	}
+}
+
+func TestLoadSourcesRejectsAllZeroDurationCues(t *testing.T) {
+	dir := t.TempDir()
+	enPath := filepath.Join(dir, "en.srt")
+	zhPath := filepath.Join(dir, "zh.srt")
+	writeFile(t, enPath, "1\n00:00:01,000 --> 00:00:03,000\nHello\n")
+	writeFile(t, zhPath, "1\n00:00:01,000 --> 00:00:01,000\n瞬时字幕\n")
+	if _, err := LoadSources(enPath, zhPath); err == nil {
+		t.Fatal("expected error when all cues have zero duration")
+	}
+}
+
 func TestLoadSourcesRejectsUnsupportedFile(t *testing.T) {
 	dir := t.TempDir()
 	enPath := filepath.Join(dir, "en.srt")

@@ -67,6 +67,16 @@ type MovieListResponse struct {
 	Total int         `json:"total"`
 }
 
+type JobInfo struct {
+	JobID   int    `json:"job_id"`
+	JobName string `json:"job_name"`
+	Status  string `json:"status"`
+}
+
+type JobListResponse struct {
+	Data []JobInfo `json:"data"`
+}
+
 func NewClient(baseURL, apiKey string, timeoutSeconds int) *Client {
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = 180
@@ -223,4 +233,35 @@ func (c *Client) GetMovieSubtitles(ctx context.Context, radarrID int) (*MovieDat
 		return nil, fmt.Errorf("movie (radarr_id=%d) not found in bazarr", radarrID)
 	}
 	return &listResp.Data[0], nil
+}
+
+func (c *Client) GetJobs(ctx context.Context) ([]JobInfo, error) {
+	reqURL := c.baseURL + "/api/system/jobs"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, http.NoBody)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("X-API-KEY", c.apiKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("bazarr get jobs failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil, fmt.Errorf("bazarr get jobs returned status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read jobs response: %w", err)
+	}
+
+	var listResp JobListResponse
+	if err := json.Unmarshal(body, &listResp); err != nil {
+		return nil, fmt.Errorf("decode jobs response: %w", err)
+	}
+	return listResp.Data, nil
 }
